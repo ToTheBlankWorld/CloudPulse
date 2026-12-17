@@ -100,3 +100,63 @@ export interface Paginated<T> {
   items: T[];
   pagination: PaginationMeta;
 }
+
+export type AnalyticsRange = '24h' | '7d' | '30d';
+
+export interface CheckStats {
+  total: number;
+  up: number;
+  degraded: number;
+  down: number;
+  availabilityPct: number | null;
+  avgResponseMs: number | null;
+}
+
+export interface AnalyticsOverview {
+  range: AnalyticsRange;
+  from: string;
+  to: string;
+  services: {
+    total: number;
+    enabled: number;
+    paused: number;
+    byStatus: Record<ServiceStatus, number>;
+  };
+  checks: CheckStats;
+  incidents: {
+    active: number;
+    openedInRange: number;
+    resolvedInRange: number;
+    avgResolutionSec: number | null;
+  };
+}
+
+export interface TrendPoint extends CheckStats {
+  bucketStart: string;
+}
+
+export interface AnalyticsTrends {
+  range: AnalyticsRange;
+  granularity: 'hour' | 'day';
+  from: string;
+  to: string;
+  points: TrendPoint[];
+}
+
+export interface ServiceAnalyticsItem {
+  serviceId: string;
+  name: string;
+  url: string;
+  status: ServiceStatus;
+  monitoringEnabled: boolean;
+  intervalSec: number;
+  lastCheckAt: string | null;
+  checks: CheckStats;
+}
+
+export interface AnalyticsServices {
+  range: AnalyticsRange;
+  from: string;
+  to: string;
+  items: ServiceAnalyticsItem[];
+}

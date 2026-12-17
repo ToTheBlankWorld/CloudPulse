@@ -2,7 +2,7 @@
 
 > Updated after every stage. This file is the source of truth for resuming work.
 
-## Current stage: 05 — Incidents & Analytics (completed)
+## Current stage: 06 — Frontend Product Experience (completed)
 
 ### Stage history
 
@@ -13,9 +13,9 @@
 | 02 — Authentication & security | ✅ Completed | `5fe0149` | ✅ origin/main | Cookie JWT sessions, refresh rotation, CSRF, rate limits, auth UI |
 | 03 — Service management | ✅ Completed | `3084a5d` | ✅ origin/main | Ownership-scoped CRUD, SSRF-aware URL policy, search/filter/pagination, Services UI |
 | 04 — Monitoring engine | ✅ Completed | `b03a6b6` | ✅ origin/main | Real HTTP/HTTPS probes, SSRF-safe DNS + redirect validation, scheduler, checks/incidents persistence |
-| 05 — Incidents & analytics | ✅ Completed | _(this commit)_ | ✅ origin/main | Incident triage endpoints, aggregation analytics (overview, trends, per-service) |
-| 06 — Frontend product experience | ⏳ Next | — | — | |
-| 07 — Alerts & product refinement | ⏳ Pending | — | — | |
+| 05 — Incidents & analytics | ✅ Completed | `48b6376` | ✅ origin/main | Incident triage endpoints, aggregation analytics (overview, trends, per-service) |
+| 06 — Frontend product experience | ✅ Completed | _(this commit)_ | ✅ origin/main | Overview, Service detail, History, Incidents, Analytics, Alert & User settings pages |
+| 07 — Alerts & product refinement | ⏳ Next | — | — | |
 | 08 — Comprehensive testing & security | ⏳ Pending | — | — | |
 | 09 — Code0 assessment activities | ⏳ Pending | — | — | |
 | 10 — Deployment | ⏳ Pending | — | — | |
@@ -63,7 +63,7 @@
 ### Stage 05 — Incidents & Analytics
 
 - **Backend — incidents:**
-  - `GET /api/v1/incidents` — owner-scoped history, newest first, `serviceName` resolved per row; filters `status` (`open|acknowledged|resolved`), `serviceId`, `range` (`24h|7d|30d`); pagination metadata.
+  - `GET /api/v1/incidents` — owner-scoped history, newest first, `serviceName` resolved per row; filters `status` (`open|acknowledged|resolved`), `active` (`true|false`, added in Stage 06), `serviceId`, `range` (`24h|7d|30d`); pagination metadata.
   - `GET /api/v1/incidents/:id` — ownership-scoped detail with service name; cross-user and unknown ids return 404 `INCIDENT_NOT_FOUND`.
   - `POST /api/v1/incidents/:id/acknowledge` — moves an active incident to `acknowledged` with timestamp + user; idempotent (original timestamp preserved); 409 `INCIDENT_RESOLVED` once resolved.
   - `POST /api/v1/incidents/:id/resolve` — manual resolution records resolver, `resolvedAt`, computed `durationSec`, marks `active: false` and detaches `activeIncident` from the service without rewriting the last observed status; 409 when already resolved. A subsequent failed check opens a fresh incident.
@@ -75,6 +75,26 @@
   - Shared range/window utility (`utils/timeWindow.ts`) reused by check history and incidents.
 - **Tests:** 151 server tests pass (13 new: incident history filters/pagination/isolation/auth/id validation, acknowledge idempotency and 409, manual resolve + detach + reopen flow, real failed-check → acknowledge → recovery auto-resolve; analytics overview accuracy with reachable-only averages, null rates for empty data, incident window counts, hourly/daily trend buckets with null gaps, per-service breakdown, query validation, ownership 404s and auth).
 - **Verification:** typecheck ✅, lint ✅, server tests ✅.
+- **Commit:** `48b6376`.
+- **Blockers:** none.
+
+### Stage 06 — Frontend Product Experience
+
+- **App shell & routing:**
+  - Full sidebar navigation grouped into **Monitor** (Overview, Services, History, Incidents, Analytics) and **Account** (Alert settings, User settings), mobile drawer, active-route indicator, theme toggle and account menu.
+  - `/` now renders the Overview; routes added for `/services/:id`, `/history`, `/incidents`, `/analytics`, `/settings`, `/settings/alerts`, plus the in-shell 404. Authenticated pages are code-split with `React.lazy` and a content-area `Suspense` fallback; a top-level `ErrorBoundary` provides a recoverable error screen.
+- **Typed client API layer:** `analyticsApi` (overview/trends/services), `incidentsApi` (list/get/acknowledge/resolve), `monitoringApi` (owner-wide + per-service check history), `usersApi` (profile/password), and shared DTO types for analytics, check stats, trends and per-service breakdown.
+- **Shared components:** `StatCard`, `RangeTabs` (24h/7d/30d), `ChecksTable`, `PaginationBar`, `CheckStatusBadge` / `IncidentStatusBadge`, and Recharts wrappers (`AvailabilityChart`, `ResponseTimeChart`, `OutcomeBarsChart`) wired to CSS design tokens so charts follow light/dark themes. Empty buckets render as gaps/no bars rather than zero.
+- **Pages:**
+  - **Overview** — range-scoped KPI cards (availability, average reachable response time, active incidents, monitored services), service-health distribution with "needs attention" list, active incidents, latest checks and availability trend; first-run empty state links to Services.
+  - **Service Details** — current state strip with external endpoint link and active-incident callout; Check now / Edit / Pause-Resume / Delete (with confirmation) actions; range-scoped stat cards; performance charts (availability, response time, outcome counts); configuration list; filtered paginated check history; recent incidents with acknowledge/resolve.
+  - **Monitoring History** — owner-wide check table with service/result/time-window filters synced to URL query params, pagination, loading/error/empty states.
+  - **Incidents** — status tabs, service & time-window filters, lifecycle actions (acknowledge, resolve with confirmation), detail dialog with timeline/failure context, pagination and empty/error states.
+  - **Analytics** — range tabs + service scope selector; KPI cards; availability, response-time and outcome charts; per-service breakdown table with links to service details.
+  - **Alert settings** — email alert master switch, down/recovery toggles, optional delivery address (blank = account email), validation, dirty-state save/discard, and an honest explanation of SMTP-dependent delivery.
+  - **User settings** — account summary, profile form (name/email with `EMAIL_IN_USE` handling), password change form (client validation mirroring server rules, field errors, fresh-credentials notice).
+- **Server refinement:** `GET /api/v1/incidents` accepts `active=true|false` (validated) for the Overview's active-incident card; covered by existing incident integration tests.
+- **Tests:** 36 client tests pass (new: OverviewPage, ServiceDetailPage, IncidentsPage, AnalyticsPage, AlertSettingsPage) alongside 151 server tests. Typecheck ✅, lint ✅, client build ✅ (route-level chunks; no oversized-chunk warning).
 - **Commit:** see `git log --oneline`.
 - **Blockers:** none.
-- **Next stage:** 06 — Frontend Product Experience.
+- **Next stage:** 07 — Alerts & Product Refinement.

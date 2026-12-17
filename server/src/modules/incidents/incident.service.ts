@@ -137,6 +137,7 @@ export async function listIncidents(
 ): Promise<PaginatedIncidents> {
   const filter = ownedFilter(ownerId, query.serviceId);
   if (query.status) filter.status = query.status;
+  if (query.active) filter.active = query.active === 'true';
   if (query.range) {
     filter.startedAt = { $gte: rangeStart(query.range) };
   }

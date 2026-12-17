@@ -5,6 +5,7 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import '@/styles/index.css';
 import { ThemeProvider } from '@/app/theme-provider';
+import { ErrorBoundary } from '@/features/errors/ErrorBoundary';
 import App from '@/app/App';
 
 const queryClient = new QueryClient({
@@ -25,9 +26,11 @@ if (!rootElement) {
 createRoot(rootElement).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <ThemeProvider>
-        <App />
-      </ThemeProvider>
+      <ErrorBoundary>
+        <ThemeProvider>
+          <App />
+        </ThemeProvider>
+      </ErrorBoundary>
     </QueryClientProvider>
   </StrictMode>,
 );

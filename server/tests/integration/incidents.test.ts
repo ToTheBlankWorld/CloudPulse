@@ -122,6 +122,12 @@ describe('incident history', () => {
     const recent = await owner.session.get('/api/v1/incidents?range=24h');
     expect(recent.body.items.map((item: IncidentPayload) => item.id)).toEqual([ackId, activeId]);
 
+    const activeOnly = await owner.session.get('/api/v1/incidents?active=true');
+    expect(activeOnly.body.items.map((item: IncidentPayload) => item.id)).toEqual([ackId, activeId]);
+    const resolvedOnly = await owner.session.get('/api/v1/incidents?active=false&status=resolved');
+    expect(resolvedOnly.body.items.map((item: IncidentPayload) => item.id)).toEqual([oldId]);
+    expect((await owner.session.get('/api/v1/incidents?active=maybe')).status).toBe(422);
+
     const page2 = await owner.session.get('/api/v1/incidents?limit=2&page=2');
     expect(page2.body.items.map((item: IncidentPayload) => item.id)).toEqual([oldId]);
     expect(page2.body.pagination).toMatchObject({

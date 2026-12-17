@@ -1,6 +1,22 @@
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
-import { ChevronDown, LogOut, Menu, Moon, Server, Sun, X, type LucideIcon } from 'lucide-react';
+import {
+  Activity,
+  BarChart3,
+  BellRing,
+  ChevronDown,
+  LayoutDashboard,
+  LoaderCircle,
+  LogOut,
+  Menu,
+  Moon,
+  Server,
+  Settings,
+  Siren,
+  Sun,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
 import { useAuth } from '@/features/auth/auth-context';
 import { useTheme } from '@/app/theme-provider';
 import { Logo } from '@/components/shared/logo';
@@ -23,9 +39,16 @@ interface NavItem {
 }
 
 export const PRIMARY_NAV: NavItem[] = [
-  // Overview, history, incidents, analytics and settings join this list
-  // once their routes land in Stage 06.
+  { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/services', label: 'Services', icon: Server },
+  { to: '/history', label: 'History', icon: Activity },
+  { to: '/incidents', label: 'Incidents', icon: Siren },
+  { to: '/analytics', label: 'Analytics', icon: BarChart3 },
+];
+
+export const ACCOUNT_NAV: NavItem[] = [
+  { to: '/settings/alerts', label: 'Alert settings', icon: BellRing },
+  { to: '/settings', label: 'User settings', icon: Settings, end: true },
 ];
 
 function initials(name: string): string {
@@ -37,10 +60,10 @@ function initials(name: string): string {
     .join('');
 }
 
-function SidebarNav({ onNavigate }: { onNavigate?: () => void }) {
+function SidebarNav({ items, onNavigate }: { items: NavItem[]; onNavigate?: () => void }) {
   return (
     <nav aria-label="Primary" className="flex flex-col gap-0.5">
-      {PRIMARY_NAV.map((item) => (
+      {items.map((item) => (
         <NavLink
           key={item.to}
           to={item.to}
@@ -85,9 +108,13 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
       </div>
       <div className="flex-1 overflow-y-auto px-3 py-4">
         <p className="mb-2 px-2.5 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-muted-foreground/80">
-          Workspace
+          Monitor
         </p>
-        <SidebarNav onNavigate={onNavigate} />
+        <SidebarNav items={PRIMARY_NAV} onNavigate={onNavigate} />
+        <p className="mb-2 mt-6 px-2.5 font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-muted-foreground/80">
+          Account
+        </p>
+        <SidebarNav items={ACCOUNT_NAV} onNavigate={onNavigate} />
       </div>
       <div className="border-t border-sidebar-border px-4 py-3.5">
         <p className="text-[11px] leading-relaxed text-muted-foreground">
@@ -227,7 +254,16 @@ export function AppShell() {
 
         <main id="main-content" className="min-w-0 flex-1 px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
           <div className="mx-auto w-full max-w-[1180px]">
-            <Outlet />
+            <Suspense
+              fallback={
+                <div className="flex items-center justify-center gap-2 py-24 text-muted-foreground">
+                  <LoaderCircle className="size-4 animate-spin" aria-hidden />
+                  <span className="text-xs">Loading page…</span>
+                </div>
+              }
+            >
+              <Outlet />
+            </Suspense>
           </div>
         </main>
       </div>

@@ -68,6 +68,16 @@ export function formatPercent(value: number | null | undefined, digits = 2): str
   return `${value.toFixed(digits)}%`;
 }
 
+/** Short axis label for an analytics bucket (UTC-aligned start timestamp). */
+export function formatBucketLabel(iso: string, granularity: 'hour' | 'day'): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  if (granularity === 'hour') {
+    return date.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+  }
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
 export function formatInterval(seconds: number): string {
   if (seconds < 60) return `Every ${seconds}s`;
   if (seconds < 3600) return `Every ${seconds / 60}m`;
