@@ -2,7 +2,7 @@
 
 > Updated after every stage. This file is the source of truth for resuming work.
 
-## Current stage: 06 — Frontend Product Experience (completed)
+## Current stage: 07 — Alerts & Product Refinement (completed)
 
 ### Stage history
 
@@ -14,9 +14,9 @@
 | 03 — Service management | ✅ Completed | `3084a5d` | ✅ origin/main | Ownership-scoped CRUD, SSRF-aware URL policy, search/filter/pagination, Services UI |
 | 04 — Monitoring engine | ✅ Completed | `b03a6b6` | ✅ origin/main | Real HTTP/HTTPS probes, SSRF-safe DNS + redirect validation, scheduler, checks/incidents persistence |
 | 05 — Incidents & analytics | ✅ Completed | `48b6376` | ✅ origin/main | Incident triage endpoints, aggregation analytics (overview, trends, per-service) |
-| 06 — Frontend product experience | ✅ Completed | _(this commit)_ | ✅ origin/main | Overview, Service detail, History, Incidents, Analytics, Alert & User settings pages |
-| 07 — Alerts & product refinement | ⏳ Next | — | — | |
-| 08 — Comprehensive testing & security | ⏳ Pending | — | — | |
+| 06 — Frontend product experience | ✅ Completed | `735ed54` | ✅ origin/main | Overview, Service detail, History, Incidents, Analytics, Alert & User settings pages |
+| 07 — Alerts & product refinement | ✅ Completed | _(this commit)_ | ✅ origin/main | SMTP alert delivery with honest sent/failed/skipped states, dedupe, test email, delivery log UI |
+| 08 — Comprehensive testing & security | ⏳ Next | — | — | |
 | 09 — Code0 assessment activities | ⏳ Pending | — | — | |
 | 10 — Deployment | ⏳ Pending | — | — | |
 | 11 — Documentation & final delivery | ⏳ Pending | — | — | |
@@ -95,6 +95,26 @@
   - **User settings** — account summary, profile form (name/email with `EMAIL_IN_USE` handling), password change form (client validation mirroring server rules, field errors, fresh-credentials notice).
 - **Server refinement:** `GET /api/v1/incidents` accepts `active=true|false` (validated) for the Overview's active-incident card; covered by existing incident integration tests.
 - **Tests:** 36 client tests pass (new: OverviewPage, ServiceDetailPage, IncidentsPage, AnalyticsPage, AlertSettingsPage) alongside 151 server tests. Typecheck ✅, lint ✅, client build ✅ (route-level chunks; no oversized-chunk warning).
-- **Commit:** see `git log --oneline`.
+- **Commit:** `735ed54`.
 - **Blockers:** none.
-- **Next stage:** 07 — Alerts & Product Refinement.
+
+### Stage 07 — Alerts & Product Refinement
+
+- **Backend — `alerts` module:**
+  - `Alert` model (`owner`, `service`, `incident`, `type: down|recovery|test`, `channel: email`, `recipient`, `subject`, `status: sent|failed|skipped`, `provider`, `detail`, `sentAt`, `dedupeKey`) with owner/time indexes and a unique partial index on `dedupeKey` (`<incidentId>:<type>`) so an incident can produce at most one down email and one recovery email.
+  - **Email provider boundary (`email.sender.ts`):** lazily creates a `nodemailer` SMTP transport with bounded connection/greeting/socket timeouts; when `SMTP_HOST` is empty, `ALERT_EMAIL_ENABLED=false` or `SMTP_FROM` is missing it never touches a transport and returns `{ status: 'skipped', provider: 'none', detail: <honest reason> }`. Configured sends report `sent`, rejected recipients or transport errors report `failed` with a safe detail (no raw SMTP error text or credentials leak into records/API responses).
+  - **Alert orchestration (`alerts.service.ts`):** evaluates the owner's `alertPreferences` (master switch, down/recovery toggles, optional `alertEmail` → falls back to account email, normalised lowercase). Records the alert before sending so dedupe holds under concurrency (reserved as `failed`/pending, then updated to the real outcome; a crash never leaves a record claiming delivery). Only new incidents trigger down alerts (repeat failures do not re-send); only automatic recovery via successful checks triggers recovery alerts (manual resolution never sends a recovery email); a new incident after manual resolution sends a new down alert.
+  - **Check pipeline hook:** `check.service.ts` calls `notifyIncidentDown` / `notifyIncidentRecovered` after persisting the check/service snapshot; both swallow and log errors so alert delivery can never break checks or incident recording. Service deletion cascade now also removes the service's alert records.
+  - **Endpoints (all `requireAuth`, owner-scoped):**
+    - `GET /api/v1/alerts/status` → `{ delivery: { configured, provider: 'smtp'|'none', alertsEnabled, skipReason } }` — honest server readiness for the UI.
+    - `POST /api/v1/alerts/test` (dedicated 5-per-15-min rate limiter) → `201 { alert }`; sends/records a `test` alert to the effective delivery address, independent of event toggles, and always returns the real `sent|failed|skipped` outcome.
+    - `GET /api/v1/alerts` → paginated delivery log (newest first, `serviceName` joined) with `status`, `type`, `serviceId` filters and validation.
+- **Frontend:**
+  - `alertsApi` (`deliveryStatus`, `list`, `sendTest`), `AlertRecord`/`AlertDeliveryStatus` DTOs, `AlertStatusBadge` with alert type labels.
+  - **Alert settings page** now shows live **Email delivery** status (`SMTP ready` vs `Not configured` with the server's skip reason), a **Send test email** action with outcome-specific toasts (`sent` → success, `skipped` → warning with reason, `failed`/request error → error), and a paginated **Alert delivery log** table (type + subject, service link, recipient, outcome badge + detail, relative time) with loading/empty/error states. Copy explains that incidents are always recorded, manual resolution sends no recovery email, and unconfigured SMTP is logged as skipped rather than faked.
+  - Refined event descriptions in the settings sidebar (dedupe + manual-resolve behaviour).
+- **Tests:** 166 server tests pass (new: 6 sender-boundary unit tests covering skipped/sent/rejected/error-safe paths, and 9 alerts integration tests covering unconfigured skipped state for down/recovery/test, per-incident dedupe, preferences gating and custom recipient, manual resolve vs reopen, failed/throw provider outcomes without breaking checks, test email outcomes, filters/pagination/cascade, cross-user isolation and 401s). 43 client tests pass (AlertSettingsPage expanded to 12 tests covering delivery status, test-email outcomes, delivery log rendering and error retry).
+- **Verification:** typecheck ✅, lint ✅, server tests ✅ (13 files / 166 tests), client tests ✅ (9 files / 43 tests), production build ✅.
+- **Commit:** see `git log --oneline`.
+- **Blockers / notes:** No real SMTP credentials exist in this environment, so real outbound email was not delivered; the skipped path is exercised end-to-end against the real unconfigured sender and sent/failed paths are verified through the sender boundary with injected fake transports/fake senders. Live SMTP delivery remains to be confirmed once credentials are supplied.
+- **Next stage:** 08 — Comprehensive Testing & Security.

@@ -160,3 +160,30 @@ export interface AnalyticsServices {
   to: string;
   items: ServiceAnalyticsItem[];
 }
+
+export type AlertType = 'down' | 'recovery' | 'test';
+export type AlertStatus = 'sent' | 'failed' | 'skipped';
+
+export interface AlertRecord {
+  id: string;
+  serviceId: string | null;
+  serviceName?: string | null;
+  incidentId: string | null;
+  type: AlertType;
+  channel: 'email';
+  recipient: string;
+  subject: string;
+  status: AlertStatus;
+  provider: string;
+  detail: string | null;
+  sentAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AlertDeliveryStatus {
+  configured: boolean;
+  provider: 'smtp' | 'none';
+  alertsEnabled: boolean;
+  skipReason: string | null;
+}

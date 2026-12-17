@@ -1,7 +1,16 @@
 import type { LucideIcon } from 'lucide-react';
-import { BellRing, CircleCheck, CircleDot, CirclePause, CircleX, Siren, TriangleAlert } from 'lucide-react';
+import {
+  BellRing,
+  CircleCheck,
+  CircleDot,
+  CirclePause,
+  CircleSlash,
+  CircleX,
+  Siren,
+  TriangleAlert,
+} from 'lucide-react';
 import { Badge, type BadgeProps } from '@/components/ui/badge';
-import type { CheckStatus, IncidentStatus, ServiceStatus } from '@/types/api';
+import type { AlertStatus, AlertType, CheckStatus, IncidentStatus, ServiceStatus } from '@/types/api';
 import { cn } from '@/lib/utils';
 
 const STATUS_META: Record<
@@ -115,6 +124,45 @@ export function IncidentStatusBadge({
   className?: string;
 }) {
   const meta = INCIDENT_STATUS_META[status];
+  const Icon = meta.icon;
+  return (
+    <Badge variant={meta.variant} className={className}>
+      <Icon aria-hidden />
+      {meta.label}
+    </Badge>
+  );
+}
+
+const ALERT_STATUS_META: Record<
+  AlertStatus,
+  { label: string; variant: BadgeProps['variant']; icon: LucideIcon }
+> = {
+  sent: { label: 'Sent', variant: 'operational', icon: CircleCheck },
+  failed: { label: 'Failed', variant: 'down', icon: CircleX },
+  skipped: { label: 'Skipped', variant: 'paused', icon: CircleSlash },
+};
+
+export const ALERT_STATUS_LABELS: Record<AlertStatus, string> = {
+  sent: 'Sent',
+  failed: 'Failed',
+  skipped: 'Skipped',
+};
+
+export const ALERT_TYPE_LABELS: Record<AlertType, string> = {
+  down: 'Down',
+  recovery: 'Recovery',
+  test: 'Test',
+};
+
+/** Badge for an alert delivery outcome (sent / failed / skipped). */
+export function AlertStatusBadge({
+  status,
+  className,
+}: {
+  status: AlertStatus;
+  className?: string;
+}) {
+  const meta = ALERT_STATUS_META[status];
   const Icon = meta.icon;
   return (
     <Badge variant={meta.variant} className={className}>

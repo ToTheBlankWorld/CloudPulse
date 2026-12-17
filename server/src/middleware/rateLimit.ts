@@ -50,3 +50,10 @@ export const manualCheckRateLimiter = createRateLimiter({
   limit: 20,
   message: 'Too many manual checks. Please wait a moment before checking again.',
 });
+
+// Test emails leave the building through the configured SMTP provider; keep them bounded.
+export const alertTestRateLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  message: 'Too many test alerts requested. Please wait a few minutes before trying again.',
+});

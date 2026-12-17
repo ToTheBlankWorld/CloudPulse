@@ -2,7 +2,9 @@ import { Types, type QueryFilter } from 'mongoose';
 import { AppError } from '../../middleware/errorHandler.js';
 import { ServiceModel, toServiceDto, type ServiceDto } from '../services/service.model.js';
 import { recordFailureForService, resolveActiveIncidentForService } from '../incidents/incident.service.js';
-import { IncidentModel, toIncidentDto, type IncidentDto } from '../incidents/incident.model.js';
+import { IncidentModel, toIncidentDto, type IncidentDocument, type IncidentDto } from '../incidents/incident.model.js';
+import { notifyIncidentDown, notifyIncidentRecovered } from '../alerts/alerts.service.js';
+import { AlertModel } from '../alerts/alert.model.js';
 import { CheckResultModel, toCheckResultDto, type CheckResult, type CheckResultDto } from './check.model.js';
 import { checkUrl, type CheckOutcome, type CheckTrigger } from './checker.js';
 import type { ListChecksQuery } from './check.validators.js';
@@ -79,6 +81,8 @@ async function executeCheck(serviceId: string, trigger: CheckTrigger): Promise<C
 
   let incidentOpened: IncidentDto | null = null;
   let incidentResolved: IncidentDto | null = null;
+  let openedIncidentDoc: IncidentDocument | null = null;
+  let resolvedIncidentDoc: IncidentDocument | null = null;
 
   if (stillEnabled) {
     if (outcome.status === 'down') {
@@ -90,11 +94,17 @@ async function executeCheck(serviceId: string, trigger: CheckTrigger): Promise<C
         errorType: outcome.errorType,
       });
       fresh.activeIncident = incident._id;
-      if (opened) incidentOpened = toIncidentDto(incident, fresh.name);
+      if (opened) {
+        incidentOpened = toIncidentDto(incident, fresh.name);
+        openedIncidentDoc = incident;
+      }
     } else {
       const resolved = await resolveActiveIncidentForService(serviceId, finishedAt);
       fresh.activeIncident = null;
-      if (resolved) incidentResolved = toIncidentDto(resolved, fresh.name);
+      if (resolved) {
+        incidentResolved = toIncidentDto(resolved, fresh.name);
+        resolvedIncidentDoc = resolved;
+      }
     }
     fresh.status = outcomeStatus;
   } else {
@@ -126,6 +136,16 @@ async function executeCheck(serviceId: string, trigger: CheckTrigger): Promise<C
 
   // save() only writes modified paths, so concurrent metadata edits (e.g. rename) are preserved.
   await fresh.save();
+
+  // Alert delivery is best-effort and recorded with its real outcome; failures here never
+  // propagate into check processing. Down alerts fire only when a new incident opens and
+  // recovery alerts only when checks resolve an incident automatically.
+  if (openedIncidentDoc) {
+    await notifyIncidentDown(openedIncidentDoc, fresh.name);
+  }
+  if (resolvedIncidentDoc) {
+    await notifyIncidentRecovered(resolvedIncidentDoc, fresh.name);
+  }
 
   return {
     service: toServiceDto(fresh),
@@ -206,11 +226,12 @@ export async function listChecks(scope: CheckListScope, query: ListChecksQuery):
 
 /**
  * Removes all monitoring data for a service (used by the service deletion cascade):
- * check history and incidents. Alert records are cleaned up by the alerts module.
+ * check history, incidents and alert delivery records.
  */
 export async function deleteMonitoringDataForService(serviceId: string): Promise<void> {
   await Promise.all([
     CheckResultModel.deleteMany({ service: serviceId }),
     IncidentModel.deleteMany({ service: serviceId }),
+    AlertModel.deleteMany({ service: serviceId }),
   ]);
 }
