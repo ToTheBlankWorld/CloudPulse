@@ -37,6 +37,7 @@ export function resolvePostAuthPath(state: unknown): string {
     typeof from === 'string' &&
     from.startsWith('/') &&
     !from.startsWith('//') &&
+    !from.includes('\\') &&
     from !== '/login' &&
     from !== '/register'
   ) {

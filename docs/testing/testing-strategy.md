@@ -1,6 +1,6 @@
 # CloudPulse — Testing Strategy & Evidence
 
-> Last verified: 2026-12-18 (Stage 08). Every number in this document comes from a real run in this workspace.
+> Last verified: 2026-12-18 (Stage 09 final validation). Every number in this document comes from a real run in this workspace.
 
 ## 1. Test pyramid
 
@@ -8,10 +8,10 @@
 | --- | --- | --- | --- |
 | Server unit | Vitest | SSRF URL/IP policy, HTTP checker against a real local server, incident model races, rate limiters, SMTP sender boundary, log redaction | 6 files / 88 tests |
 | Server integration | Vitest + Supertest + `mongodb-memory-server` | Real Express app + real Mongoose models on an ephemeral MongoDB: health, auth, users, services, monitoring, incidents, analytics, alerts, security | 9 files / 90 tests |
-| Client component / unit | Vitest + React Testing Library + jsdom + user-event | Pages (Login, Register, Overview, Services, ServiceDetail, History, Incidents, Analytics, Alert settings, User settings), route guards, error boundary, 404, `apiRequest`/CSRF/refresh client, `AuthProvider`, primitives | 16 files / 75 tests |
+| Client component / unit | Vitest + React Testing Library + jsdom + user-event | Pages (Login, Register, Overview, Services, ServiceDetail, History, Incidents, Analytics, Alert settings, User settings), route guards, error boundary, 404, `apiRequest`/CSRF/refresh client, `AuthProvider`, primitives | 16 files / 76 tests |
 | End-to-end | Playwright (Chromium) | Built SPA + built API + in-memory MongoDB + controllable target endpoint: full user journey and unauthenticated deep-link protection | 1 spec / 2 tests |
 
-**Totals at Stage 08:** 178 server tests across 15 files, 75 client tests across 16 files, 2 Playwright E2E tests.
+**Totals at Stage 09:** 178 server tests across 15 files, 76 client tests across 16 files, 2 Playwright E2E tests. (Stage 08 ended at 16 files / 75 client tests; one path-safety test was added in Stage 09, see `docs/code0/05-debug-and-test-writing.md`.)
 
 ## 2. Commands
 
@@ -22,7 +22,7 @@ Run from the repository root (`E:\Projects\CloudPulse`). On this Windows machine
 | `npm run typecheck` | `tsc --noEmit` for server and client |
 | `npm run lint` | ESLint 10 flat config over server, client, scripts, e2e and config files |
 | `npm run test:server` | Vitest server suite (15 files, 178 tests) |
-| `npm run test:client` | Vitest client suite (16 files, 75 tests) |
+| `npm run test:client` | Vitest client suite (16 files, 76 tests) |
 | `npm run build` | Builds `server/dist` and the client production bundle (`client/dist`) |
 | `npm run test:e2e` | Runs `npm run build`, then Playwright; Playwright boots `scripts/e2e-stack.mjs` automatically |
 | `npm run test` | `test:server` followed by `test:client` |
@@ -67,7 +67,7 @@ Highlighted files:
 
 - `src/services/api.test.ts` — CSRF bootstrap from missing cookie, cookie reuse, CSRF header on mutations, `204` handling, structured `ApiError` parsing and non-JSON fallback, 401 → single-flight refresh → retry, `skipRefresh`, CSRF bootstrap failure.
 - `src/features/auth/auth-context.test.tsx` — session observer updates on login/logout, other cached queries pruned, local session cleared even when the logout request fails (regression for the E2E logout bug).
-- `src/app/route-guards.test.tsx` — loader state, signed-out redirect, signed-in home redirect, and returning to the originally requested route after login.
+- `src/app/route-guards.test.tsx` — loader state, signed-out redirect, signed-in home redirect, returning to the originally requested route after login, and `resolvePostAuthPath` safety (rejects `//host`, absolute URLs, backslash paths, `/login`, `/register`, non-string input).
 - `src/features/auth/RegisterPage.test.tsx`, `src/features/settings/UserSettingsPage.test.tsx`, `src/features/history/MonitoringHistoryPage.test.tsx` — form validation, server field-error mapping (`EMAIL_IN_USE`, `INVALID_PASSWORD`), dirty-state save/reset, URL-synced filters, empty/error/retry states and pagination.
 - `src/features/errors/errors.test.tsx` — `ErrorBoundary` fallback and standalone/in-shell `NotFoundPage`.
 - Page suites: `OverviewPage` (3), `ServicesPage` (5), `ServiceDetailPage` (5), `IncidentsPage` (6), `AnalyticsPage` (4), `AlertSettingsPage` (12), `LoginPage` (4), plus `lib/utils` (2) and `components/ui/button` (2).
@@ -136,7 +136,7 @@ What the journey spec (`e2e/cloudpulse.spec.ts`) verifies against the real compi
 | `npm run typecheck` | ✅ server + client |
 | `npm run lint` | ✅ 0 problems |
 | `npm run test:server` | ✅ 15 files, 178 tests |
-| `npm run test:client` | ✅ 16 files, 75 tests |
+| `npm run test:client` | ✅ 16 files, 76 tests (includes the Stage 09 path-safety test) |
 | `npm run build` | ✅ server `tsc` + client Vite build |
 | `npm run test:e2e` | ✅ 2 tests passed (Chromium) |
 | `npm audit` (full and `--omit=dev`) | ✅ 0 vulnerabilities |

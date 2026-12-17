@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import { GuestOnly, RequireAuth } from '@/app/route-guards';
+import { GuestOnly, RequireAuth, resolvePostAuthPath } from '@/app/route-guards';
 
 const { authState } = vi.hoisted(() => ({
   authState: {
@@ -86,5 +86,20 @@ describe('route guards', () => {
     authState.current = { user: { id: 'u1' }, isLoading: false };
     renderGuarded({ pathname: '/login', state: { from: '/history?range=7d' } });
     expect(screen.getByText('History screen')).toBeInTheDocument();
+  });
+
+  it('only resolves safe in-app post-auth paths and falls back to the overview', () => {
+    expect(resolvePostAuthPath({ from: '/services/abc?tab=checks' })).toBe(
+      '/services/abc?tab=checks',
+    );
+    expect(resolvePostAuthPath({ from: '/history?range=7d' })).toBe('/history?range=7d');
+    expect(resolvePostAuthPath({ from: '//evil.example/phish' })).toBe('/');
+    expect(resolvePostAuthPath({ from: 'https://evil.example' })).toBe('/');
+    expect(resolvePostAuthPath({ from: '/\\evil.example' })).toBe('/');
+    expect(resolvePostAuthPath({ from: '/login' })).toBe('/');
+    expect(resolvePostAuthPath({ from: '/register' })).toBe('/');
+    expect(resolvePostAuthPath({ from: 42 })).toBe('/');
+    expect(resolvePostAuthPath(null)).toBe('/');
+    expect(resolvePostAuthPath({})).toBe('/');
   });
 });

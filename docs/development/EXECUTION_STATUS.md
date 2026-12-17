@@ -2,7 +2,7 @@
 
 > Updated after every stage. This file is the source of truth for resuming work.
 
-## Current stage: 08 — Comprehensive Testing & Security (completed)
+## Current stage: 09 — Code0 Assessment Activities (playbooks + independent equivalents complete; genuine Code0 runs pending a human at VS Code)
 
 ### Stage history
 
@@ -16,9 +16,9 @@
 | 05 — Incidents & analytics | ✅ Completed | `48b6376` | ✅ origin/main | Incident triage endpoints, aggregation analytics (overview, trends, per-service) |
 | 06 — Frontend product experience | ✅ Completed | `735ed54` | ✅ origin/main | Overview, Service detail, History, Incidents, Analytics, Alert & User settings pages |
 | 07 — Alerts & product refinement | ✅ Completed | `1821534` | ✅ origin/main | SMTP alert delivery with honest sent/failed/skipped states, dedupe, test email, delivery log UI |
-| 08 — Comprehensive testing & security | ✅ Completed | _(this commit)_ | ✅ origin/main | Security headers/CORS/CSRF/input hardening tests, Pino redaction, page + API-client tests, Playwright E2E against isolated in-memory stack, bug fixes, security review + testing strategy docs |
-| 09 — Code0 assessment activities | ⏳ Next | — | — | |
-| 10 — Deployment | ⏳ Pending | — | — | |
+| 08 — Comprehensive testing & security | ✅ Completed | `6e35e73` | ✅ origin/main | Security headers/CORS/CSRF/input hardening tests, Pino redaction, page + API-client tests, Playwright E2E against isolated in-memory stack, bug fixes, security review + testing strategy docs |
+| 09 — Code0 assessment activities | ⚠️ Playbooks delivered; genuine Code0 runs pending human | _(this commit)_ | ✅ origin/main | `docs/code0/` five playbooks + independent equivalents + evidence folder; Code0 v2.3.4 installed but no GUI/provider/CLI, so no Code0 output is claimed; backslash open-redirect hardening + test |
+| 10 — Deployment | ⏳ Next | — | — | |
 | 11 — Documentation & final delivery | ⏳ Pending | — | — | |
 
 ### Stage 03 — Service Management
@@ -146,6 +146,23 @@
   - Oversized/unsupported-encoding bodies returned `500` → now `413`/`415`; log redaction contract made explicit and unit tested.
 - **Documentation:** `docs/testing/testing-strategy.md` (test pyramid, commands, per-file coverage map, E2E topology and journey, uncovered areas, verified run) and `docs/security/security-review.md` (trust boundaries, controls per area, test mapping, Stage 08 fixes, residual risks, production checklist).
 - **Verification:** typecheck ✅; lint ✅; `test:server` ✅ 15 files / 178 tests (6 unit / 88, 9 integration / 90); `test:client` ✅ 16 files / 75 tests; `build` ✅; `test:e2e` ✅ 2/2 Chromium; `npm audit` (full and `--omit=dev`) ✅ 0 vulnerabilities. After E2E, ports 4173/5055/5099 are free and no `mongod` process remains.
-- **Commit:** `_(this commit)_`.
+- **Commit:** `6e35e73`.
 - **Blockers / notes:** No blockers for Stage 08. Intentionally outside automated coverage: real SMTP delivery (no credentials), real internet targets (SSRF policy exercised against loopback/nock), Atlas (verified separately in Stage 00), browsers other than Chromium, load/soak tests. Residual security limitations (no email verification/step-up for email change, in-memory rate-limit store per process, no per-account lockout) are listed in `docs/security/security-review.md`.
 - **Next stage:** 09 — Code0 assessment activities.
+
+### Stage 09 — Code0 Assessment Activities
+
+- **Honest status:** the five activities were **not executed in Code0** during this automated session. Environment audit on 2026-12-18: extension `frigga.code0` v2.3.4 is installed (`C:\Users\Ares\.vscode\extensions\frigga.code0-2.3.4`); built-in agent profile folders exist in `~/.code0/agents`; `~/.code0/plans` and `~/.code0/scratch` are empty (no plans/tasks saved); none of `code0`, `claude`, `codex`, `copilot`, `cursor-agent` is on PATH; no `OPENROUTER_*`/`FRIGGA_*`/`CODE0_*` environment variables exist; no interactive VS Code GUI session was driven. No Code0 chats, plans, specialist reports, screenshots or session logs were produced, and none are claimed.
+- **Deliverables (`docs/code0/`):**
+  - `README.md` — honesty note, environment audit, five-activity map (which Code0 capability/specialist each exercises), one-time setup (Frigga sign-in, OpenRouter free key or supported CLI, add repo to graph, index), evidence rules, status table, checklist to tick after genuine runs.
+  - `01-explore-the-system.md` — Chat + Code Graph + Functions playbook with prompts; independent reference trace of `POST /api/v1/services` and the monitoring/incident/alert flow with real file and symbol references.
+  - `02-plan-and-build-a-feature.md` — Planned mode & Tasks playbook with prompt; independent reference plan for a real, **not implemented** enhancement: per-service maintenance windows (phases, files, design questions with recommended answers, allowed commands, acceptance criteria, risks/rollback).
+  - `03-security-review.md` — Security Reviewer specialist playbook with prompt; independent findings table (12 items with severity/status linked to `docs/security/security-review.md`) and baseline checks (`npm audit` 0 vulnerabilities, tracked-secret `git grep` no matches, security/auth/logger tests passing).
+  - `04-pr-and-git-review.md` — Git Tree + PR Reviewer playbook with prompt; independent review of the real Stage 08 change (`1821534..6e35e73`, 23 files, +2279/−34) with six findings, verified-correct list, missing-test list and verdict. Findings: `slow` E2E mode delay (1500 ms) below default `slowThresholdMs` (2000 ms) and unused (deferred); backslash open-redirect edge in `resolvePostAuthPath` (fixed in Stage 09); fire-and-forget `cancelQueries()` nit; missing `scripts/capture-screenshots.mjs` referenced by root `screenshots` script (Stage 11 follow-up); fixed E2E ports; E2E isolation verified.
+  - `05-debug-and-test-writing.md` — Bug Hunter + Test Writer playbook with two live investigation prompts (the `slow`/degraded E2E gap; missing 415 test and ServicesPage link assertion); independent write-up of the two real Stage 08 bugs (sign-out stale session from `queryClient.clear()` detaching the mounted auth query; post-login redirect lost because `GuestOnly` always went to `/`), root causes, smallest fixes and regression tests; record of the Stage 09 test-writing exercise.
+  - `evidence/README.md` — evidence folder layout, required metadata header, redaction rules (no `.env`, cookies, tokens, personal data), and an empty status table.
+- **Code change during Stage 09 (independent test-writing exercise):** `client/src/app/route-guards.tsx` `resolvePostAuthPath` now also rejects paths containing a backslash (`!from.includes('\\')`); `client/src/app/route-guards.test.tsx` gained a fifth test with 10 assertions covering safe in-app paths and rejection of `//host`, absolute URLs, backslash paths, `/login`, `/register`, non-string, `null` and `{}`.
+- **Verification (2026-12-18):** typecheck ✅; lint ✅; server tests ✅ 15 files / 178 tests (server unchanged); client tests ✅ 16 files / **76 tests**; `npm run build` ✅; E2E ✅ 2/2 Chromium with ports 4173/5055/5099 free afterwards.
+- **Commit:** `_(this commit)_`.
+- **Blockers / notes:** genuine Code0 usage remains **pending** — it needs a person in VS Code signed in to Frigga with OpenRouter or a supported coding-agent CLI, running the five playbooks and saving evidence in `docs/code0/evidence/`; the independent equivalents are reference material only and do not replace Code0 output. The `slow` E2E delay issue and missing 415/link tests are recorded follow-ups (Stage 10/11 or the next genuine Code0 run).
+- **Next stage:** 10 — Deployment (configuration and documentation only unless deployment credentials are supplied).
