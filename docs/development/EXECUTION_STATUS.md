@@ -2,7 +2,7 @@
 
 > Updated after every stage. This file is the source of truth for resuming work.
 
-## Current stage: 09 — Code0 Assessment Activities (playbooks + independent equivalents complete; genuine Code0 runs pending a human at VS Code)
+## Current stage: 10 — Deployment (configuration + runbook complete, validated locally; live cloud deploy not executed — no credentials)
 
 ### Stage history
 
@@ -17,9 +17,9 @@
 | 06 — Frontend product experience | ✅ Completed | `735ed54` | ✅ origin/main | Overview, Service detail, History, Incidents, Analytics, Alert & User settings pages |
 | 07 — Alerts & product refinement | ✅ Completed | `1821534` | ✅ origin/main | SMTP alert delivery with honest sent/failed/skipped states, dedupe, test email, delivery log UI |
 | 08 — Comprehensive testing & security | ✅ Completed | `6e35e73` | ✅ origin/main | Security headers/CORS/CSRF/input hardening tests, Pino redaction, page + API-client tests, Playwright E2E against isolated in-memory stack, bug fixes, security review + testing strategy docs |
-| 09 — Code0 assessment activities | ⚠️ Playbooks delivered; genuine Code0 runs pending human | _(this commit)_ | ✅ origin/main | `docs/code0/` five playbooks + independent equivalents + evidence folder; Code0 v2.3.4 installed but no GUI/provider/CLI, so no Code0 output is claimed; backslash open-redirect hardening + test |
-| 10 — Deployment | ⏳ Next | — | — | |
-| 11 — Documentation & final delivery | ⏳ Pending | — | — | |
+| 09 — Code0 assessment activities | ⚠️ Playbooks delivered; genuine Code0 runs pending human | `01485d7` | ✅ origin/main | `docs/code0/` five playbooks + independent equivalents + evidence folder; Code0 v2.3.4 installed but no GUI/provider/CLI, so no Code0 output is claimed; backslash open-redirect hardening + test |
+| 10 — Deployment | ✅ Config + runbook complete; live deploy pending credentials | `fce9830` | ✅ origin/main | `render.yaml` Blueprint, `client/vercel.json` rewrite/SPA config, configurable `TRUST_PROXY_HOPS` proxy trust, `docs/deployment/deployment-guide.md`; local production-mode smoke test passed; no real Render/Vercel deploy |
+| 11 — Documentation & final delivery | ⏳ Next | — | — | |
 
 ### Stage 03 — Service Management
 
@@ -163,6 +163,19 @@
   - `evidence/README.md` — evidence folder layout, required metadata header, redaction rules (no `.env`, cookies, tokens, personal data), and an empty status table.
 - **Code change during Stage 09 (independent test-writing exercise):** `client/src/app/route-guards.tsx` `resolvePostAuthPath` now also rejects paths containing a backslash (`!from.includes('\\')`); `client/src/app/route-guards.test.tsx` gained a fifth test with 10 assertions covering safe in-app paths and rejection of `//host`, absolute URLs, backslash paths, `/login`, `/register`, non-string, `null` and `{}`.
 - **Verification (2026-12-18):** typecheck ✅; lint ✅; server tests ✅ 15 files / 178 tests (server unchanged); client tests ✅ 16 files / **76 tests**; `npm run build` ✅; E2E ✅ 2/2 Chromium with ports 4173/5055/5099 free afterwards.
-- **Commit:** `_(this commit)_`.
+- **Commit:** `01485d7`.
 - **Blockers / notes:** genuine Code0 usage remains **pending** — it needs a person in VS Code signed in to Frigga with OpenRouter or a supported coding-agent CLI, running the five playbooks and saving evidence in `docs/code0/evidence/`; the independent equivalents are reference material only and do not replace Code0 output. The `slow` E2E delay issue and missing 415/link tests are recorded follow-ups (Stage 10/11 or the next genuine Code0 run).
 - **Next stage:** 10 — Deployment (configuration and documentation only unless deployment credentials are supplied).
+
+### Stage 10 — Deployment
+
+- **Honest status:** deployment configuration and runbook are delivered and validated locally; **no Render or Vercel deployment was executed** because this environment holds no cloud credentials. No live URL exists yet.
+- **Server change — configurable proxy trust:** `server/src/config/env.ts` adds `TRUST_PROXY_HOPS` (integer 0–10, blank treated as unset; defaults to `1` in production, `0` elsewhere) and `server/src/app.ts` sets `trust proxy` from it instead of a hard-coded production `1`. Reason: with the Vercel rewrite proxy in front of Render there are two proxy hops (Browser → Vercel edge → Render proxy → Express); `TRUST_PROXY_HOPS=2` keeps rate limiting keyed on the real client IP, and over-setting it would let clients spoof `X-Forwarded-For`. `.env.example` documents the variable (`TRUST_PROXY_HOPS=0` for local development).
+- **`render.yaml` (Render Blueprint):** one Node web service `cloudpulse-api`, `plan: free` (documented caveat: free instances sleep and pause monitoring; switch to `0.5c-512mb` for always-on), `region: oregon`, `branch: main`, `autoDeployTrigger: commit`, build `npm ci --include=dev && npm run build -w server` (dev deps needed for TypeScript even with `NODE_ENV=production`), start `npm run start -w server`, health check `/api/health`, `maxShutdownDelaySeconds: 30`. 27 env vars: `NODE_VERSION=22.14.0`, `NODE_ENV=production`, `MONGODB_URI` (`sync: false`), generated distinct `JWT_ACCESS_SECRET`/`JWT_REFRESH_SECRET` (`generateValue: true`), TTLs, `COOKIE_SECURE=true` (no `COOKIE_DOMAIN`), `CLIENT_ORIGIN` (`sync: false`), `TRUST_PROXY_HOPS=2`, rate limits, monitor settings with `MONITOR_ALLOW_PRIVATE_TARGETS=false`, optional blank SMTP prompts (`sync: false` for host/user/pass/from), `LOG_LEVEL=info`.
+- **`client/vercel.json`:** for a Vercel project with Root Directory `client`: `framework: vite`, `installCommand: "cd .. && npm ci"` (uses root workspace lockfile), `buildCommand: "npm run build"`, `outputDirectory: "dist"`, rewrite `/api/:path*` → `https://cloudpulse-api.onrender.com/api/:path*` (documented as editable if Render assigns a different hostname), SPA fallback `/((?!api/).*)` → `/index.html`, and baseline headers for non-API paths (`X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`). No Vercel env vars required; the SPA keeps using relative `/api/v1` so cookies stay first-party on the Vercel origin.
+- **`docs/deployment/deployment-guide.md`:** topology diagram and rationale for the rewrite proxy (first-party HttpOnly cookies; `CLIENT_ORIGIN` needed for CORS + CSRF Origin; extra proxy hop), Atlas preparation (least-privilege user, network access/current `0.0.0.0/0` risk), Render Blueprint and manual options with full env table, Vercel step-by-step project settings, preview-deployment origin caveat, proxy-hop verification guidance, optional SMTP setup and expected honest `skipped` behaviour, post-deploy curl + browser checklist, local production-mode verification table, rollback/operations, known limitations, and a security go-live checklist.
+- **Local production-mode smoke test (real run, 2026-12-18 local):** built server started with `NODE_ENV=production`, `TRUST_PROXY_HOPS=2`, `CLIENT_ORIGIN=https://cloudpulse.vercel.app`, random 96-hex secrets and an ephemeral MongoDB. `GET /api/health` → `200` with `environment: "production"`, `database: "connected"`; `GET /api/v1/auth/csrf` with the allowed Origin → `200`, `Set-Cookie: cp_csrf=…; Max-Age=604800; Path=/; Secure; SameSite=Lax`, `Access-Control-Allow-Origin` reflected for the allowed origin with credentials, no `x-powered-by`, CSP present; disallowed Origin on `POST /api/v1/auth/login` → `403 ORIGIN_NOT_ALLOWED`; missing CSRF → `403 CSRF_INVALID`; malformed JSON → `400 MALFORMED_JSON` with no stack trace; protected route unauthenticated → `401 UNAUTHENTICATED`; unknown route → `404 NOT_FOUND`. `render.yaml` parsed with PyYAML (web/node/cloudpulse-api, 27 env vars) and `client/vercel.json` parsed as JSON (2 rewrites, 1 header rule).
+- **Verification:** `npm run typecheck` ✅; `npm run lint` ✅; server tests ✅ 15 files / 178 tests.
+- **Commit:** `fce9830`.
+- **Blockers / notes:** live Render/Vercel deploy, the Vercel rewrite proxy in front of Render (including the real `X-Forwarded-For` chain to confirm `TRUST_PROXY_HOPS=2`), Atlas access from Render and outbound SMTP delivery are unverified until accounts/credentials are supplied. Free Render instances sleep (monitoring pauses) — documented.
+- **Next stage:** 11 — Documentation & final delivery.

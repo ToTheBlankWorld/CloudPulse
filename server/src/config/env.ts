@@ -62,6 +62,12 @@ const RawEnvSchema = z.object({
   REFRESH_TOKEN_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(7),
   COOKIE_DOMAIN: z.string().optional().default(''),
   COOKIE_SECURE: booleanish.default(false),
+  // Number of reverse-proxy hops in front of the API (Express `trust proxy`).
+  // 1 in production (single Render proxy) unless overridden; 0 (disabled) outside production.
+  TRUST_PROXY_HOPS: z.preprocess(
+    (value) => (value === '' || value === undefined ? undefined : value),
+    z.coerce.number().int().min(0).max(10).optional(),
+  ),
   AUTH_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(30),
   API_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(600),
   RATE_LIMIT_ENABLED: booleanish.default(true),
@@ -155,6 +161,7 @@ function buildEnv() {
     refreshTokenTtlDays: raw.REFRESH_TOKEN_TTL_DAYS,
     cookieDomain: raw.COOKIE_DOMAIN || undefined,
     cookieSecure: raw.COOKIE_SECURE || isProduction,
+    trustProxyHops: raw.TRUST_PROXY_HOPS ?? (isProduction ? 1 : 0),
     authRateLimitMax: raw.AUTH_RATE_LIMIT_MAX,
     apiRateLimitMax: raw.API_RATE_LIMIT_MAX,
     rateLimitEnabled: raw.RATE_LIMIT_ENABLED,

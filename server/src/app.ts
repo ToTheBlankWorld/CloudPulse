@@ -15,9 +15,10 @@ export function createApp(): Express {
   const app = express();
 
   app.disable('x-powered-by');
-  // Trust the first proxy hop in production so rate limiting and secure cookies
-  // work correctly behind Render/Vercel-style reverse proxies.
-  app.set('trust proxy', env.isProduction ? 1 : false);
+  // Trust reverse-proxy hops so rate limiting and secure cookies see the real client IP.
+  // Defaults: 1 in production (Render's proxy), disabled elsewhere. Override with TRUST_PROXY_HOPS
+  // (e.g. 2 when a Vercel rewrite proxy sits in front of Render).
+  app.set('trust proxy', env.trustProxyHops > 0 ? env.trustProxyHops : false);
 
   app.use(
     helmet({
