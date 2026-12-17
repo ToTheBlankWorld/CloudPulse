@@ -1,6 +1,6 @@
 # CloudPulse — Testing Strategy & Evidence
 
-> Last verified: 2026-12-18 (Stage 09 final validation). Every number in this document comes from a real run in this workspace.
+> Last verified: 2026-12-18 (Stage 11 final validation). Every number in this document comes from a real run in this workspace.
 
 ## 1. Test pyramid
 
@@ -11,7 +11,7 @@
 | Client component / unit | Vitest + React Testing Library + jsdom + user-event | Pages (Login, Register, Overview, Services, ServiceDetail, History, Incidents, Analytics, Alert settings, User settings), route guards, error boundary, 404, `apiRequest`/CSRF/refresh client, `AuthProvider`, primitives | 16 files / 76 tests |
 | End-to-end | Playwright (Chromium) | Built SPA + built API + in-memory MongoDB + controllable target endpoint: full user journey and unauthenticated deep-link protection | 1 spec / 2 tests |
 
-**Totals at Stage 09:** 178 server tests across 15 files, 76 client tests across 16 files, 2 Playwright E2E tests. (Stage 08 ended at 16 files / 75 client tests; one path-safety test was added in Stage 09, see `docs/code0/05-debug-and-test-writing.md`.)
+**Totals (unchanged since Stage 09):** 178 server tests across 15 files, 76 client tests across 16 files, 2 Playwright E2E tests. (Stage 08 ended at 16 files / 75 client tests; one path-safety test was added in Stage 09, see `docs/code0/05-debug-and-test-writing.md`. Stages 10–11 changed no test code, only configuration, scripts and documentation.)
 
 ## 2. Commands
 
@@ -26,6 +26,8 @@ Run from the repository root (`E:\Projects\CloudPulse`). On this Windows machine
 | `npm run build` | Builds `server/dist` and the client production bundle (`client/dist`) |
 | `npm run test:e2e` | Runs `npm run build`, then Playwright; Playwright boots `scripts/e2e-stack.mjs` automatically |
 | `npm run test` | `test:server` followed by `test:client` |
+| `npm run seed` | Seeds a demo account (and optionally example services) into the database named by `MONGODB_URI`; see [§7](#7-delivery-artifacts-verified-in-stage-11) |
+| `npm run screenshots` | Boots the isolated stack + local demo target and captures `screenshots/*.png` from the running app; see [§7](#7-delivery-artifacts-verified-in-stage-11) |
 
 Single file examples: `npm run test -w server -- tests/integration/security.test.ts`, `npm run test -w client -- src/services/api.test.ts`.
 
@@ -128,8 +130,38 @@ What the journey spec (`e2e/cloudpulse.spec.ts`) verifies against the real compi
 - MongoDB Atlas in automated suites; the Atlas connection was verified separately with a `ping` in Stage 00, and root `.env` values are never read by tests or E2E.
 - Browsers other than Chromium (no Firefox/WebKit projects yet) and mobile viewport E2E (responsive layout is covered only by static CSS/component tests and manual inspection so far).
 - Load, soak and multi-instance scheduler behaviour.
+- `server/src/scripts/seed.ts` against the real Atlas cluster: it was verified against an ephemeral in-memory MongoDB only (see §7); run `npm run seed` once with the real `.env` when a demo account is wanted.
+- Live Render/Vercel hosting and the Vercel rewrite → Render proxy chain: only local production-mode HTTP smoke checks were run (Stage 10). Playwright E2E runs against the local preview, not a deployed URL (`E2E_BASE_URL` can point it elsewhere once a deployment exists).
 
-## 7. Latest verified run (2026-12-18)
+## 7. Delivery artifacts verified in Stage 11
+
+### `npm run seed` (`server/src/scripts/seed.ts`)
+
+Verified on 2026-12-18 against an ephemeral `mongodb-memory-server` instance (a temporary harness in `scripts/`, removed after the check) with random per-run JWT secrets — no Atlas connection.
+
+| Run | Command shape | Observed result |
+| --- | --- | --- |
+| 1 | `SEED_EMAIL=Seed.Check@Example.com SEED_PASSWORD=SeedPass123 SEED_EXAMPLES=true` | Account created (email normalised lowercase), 3 example services created (`example.com`, `wikipedia.org`, `httpbin.org/status/200`, all enabled and scheduled), explicit password not printed |
+| 2 | Same as run 1 | Account updated (idempotent), example services: 0 created / 3 already present |
+| 3 | Same email, no `SEED_PASSWORD`, `SEED_EXAMPLES=false` | Name reset to default, new one-time password generated and printed once; stored bcrypt hash matched the generated password and rejected the old one; `tokenVersion` incremented and sessions cleared; no service added |
+
+Output was checked to contain no database URI, connection string or `mongodb://` prefix. Failures print only `error.message`. Example services are only created with `SEED_EXAMPLES=true`; without it the seeder only touches the demo account.
+
+### `npm run screenshots` (`scripts/capture-screenshots.mjs`)
+
+Verified on 2026-12-18 with a real run against the built app:
+
+- The script starts `scripts/e2e-stack.mjs` (ephemeral in-memory MongoDB, built API on 127.0.0.1:5055, Vite preview on 127.0.0.1:4173, controllable target on 127.0.0.1:5099) and its own local demo target on 127.0.0.1:5098 with `/api/checkout` (slow 420 ms), `/api/notifications` (HTTP 503) and `/api/reports` (starts failing, then healthy so its incident auto-resolves).
+- It registers a throwaway account through the real UI, creates 5 services through the API (two public: `example.com`, `wikipedia.org`; three local demo endpoints), triggers 17 manual checks (within the 20/min limiter budget), switches `/api/reports` from failing to healthy, verifies the resulting state (5 services, 20 checks including scheduler runs, 2 incidents: 1 active + 1 auto-resolved) and sends a real test alert.
+- Output: 12 PNG screenshots in `screenshots/` (login dark/light, overview dark/light, services, service detail degraded, service detail with active incident, history, incidents, analytics, alert settings with the skipped delivery log, user settings light). All 12 were visually inspected.
+- The alert screenshot shows `Not configured` / `Provider: none`, the `Test alert recorded as skipped` toast and four `Skipped` rows in the delivery log — the honest unconfigured state, not a faked `sent`.
+- Requirements: Playwright Chromium installed, ports 4173/5055/5098/5099 free, outbound HTTPS to `example.com` and `wikipedia.org` (if a public endpoint is unreachable the script fails with a clear message and suggests retrying or adjusting the script). Set `SCREENSHOTS_DEBUG=1` to stream stack logs.
+
+### Documentation
+
+`docs/api/api-reference.md` was written by reading the actual routes, validators, controllers, models and services in `server/src`; `README.md` links to the checks above and labels the demo stack, seed status and unverified deployment honestly.
+
+## 8. Latest verified run (2026-12-18, Stage 11 final)
 
 | Check | Result |
 | --- | --- |
@@ -139,4 +171,6 @@ What the journey spec (`e2e/cloudpulse.spec.ts`) verifies against the real compi
 | `npm run test:client` | ✅ 16 files, 76 tests (includes the Stage 09 path-safety test) |
 | `npm run build` | ✅ server `tsc` + client Vite build |
 | `npm run test:e2e` | ✅ 2 tests passed (Chromium) |
-| `npm audit` (full and `--omit=dev`) | ✅ 0 vulnerabilities |
+| `npm run screenshots` | ✅ 12 PNGs captured from the running app (Stage 11) |
+| `npm run seed` verification harness | ✅ 3 runs against ephemeral in-memory MongoDB (Stage 11) |
+| `npm audit` (full and `--omit=dev`) | ✅ 0 vulnerabilities (last run Stage 09; dependencies unchanged since) |
