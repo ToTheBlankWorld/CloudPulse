@@ -5,7 +5,9 @@ import helmet from 'helmet';
 import { pinoHttp } from 'pino-http';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
-import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { AppError, errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { csrfProtection, ensureCsrfCookie } from './middleware/csrf.js';
+import { apiRateLimiter } from './middleware/rateLimit.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { apiV1Router } from './routes/index.js';
 
@@ -31,7 +33,7 @@ export function createApp(): Express {
           callback(null, true);
           return;
         }
-        callback(new Error(`Origin ${origin} is not allowed by CORS`));
+        callback(new AppError(403, 'Request origin is not allowed', 'ORIGIN_NOT_ALLOWED'));
       },
       credentials: true,
       methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
@@ -61,7 +63,9 @@ export function createApp(): Express {
 
   // Public health endpoints (outside versioned API surface for probes).
   app.use('/api', healthRouter);
-  app.use('/api/v1', apiV1Router);
+
+  // Versioned API: rate limit -> CSRF bootstrap cookie -> CSRF validation -> routes.
+  app.use('/api/v1', ensureCsrfCookie, apiRateLimiter, csrfProtection, apiV1Router);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
