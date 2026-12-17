@@ -7,6 +7,7 @@ import { CheckResultModel, toCheckResultDto, type CheckResult, type CheckResultD
 import { checkUrl, type CheckOutcome, type CheckTrigger } from './checker.js';
 import type { ListChecksQuery } from './check.validators.js';
 import type { PaginationMeta } from '../services/service.service.js';
+import { rangeStart } from '../../utils/timeWindow.js';
 
 export interface CheckRunResult {
   service: ServiceDto;
@@ -173,13 +174,8 @@ export async function listChecks(scope: CheckListScope, query: ListChecksQuery):
   if (serviceFilter) filter.service = new Types.ObjectId(serviceFilter);
   if (query.status) filter.status = query.status;
 
-  const windowMs: Record<NonNullable<ListChecksQuery['range']>, number> = {
-    '24h': 24 * 60 * 60 * 1000,
-    '7d': 7 * 24 * 60 * 60 * 1000,
-    '30d': 30 * 24 * 60 * 60 * 1000,
-  };
   if (query.range) {
-    filter.timestamp = { $gte: new Date(Date.now() - windowMs[query.range]) };
+    filter.timestamp = { $gte: rangeStart(query.range) };
   }
 
   const skip = (query.page - 1) * query.limit;

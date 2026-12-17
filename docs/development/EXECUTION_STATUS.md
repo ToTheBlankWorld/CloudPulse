@@ -2,7 +2,7 @@
 
 > Updated after every stage. This file is the source of truth for resuming work.
 
-## Current stage: 04 — Monitoring Engine (completed)
+## Current stage: 05 — Incidents & Analytics (completed)
 
 ### Stage history
 
@@ -12,9 +12,9 @@
 | 01 — Architecture & project foundation | ✅ Completed | `e1ba5c4` | ✅ origin/main | Modular MERN foundation, health endpoints, design tokens, test harness |
 | 02 — Authentication & security | ✅ Completed | `5fe0149` | ✅ origin/main | Cookie JWT sessions, refresh rotation, CSRF, rate limits, auth UI |
 | 03 — Service management | ✅ Completed | `3084a5d` | ✅ origin/main | Ownership-scoped CRUD, SSRF-aware URL policy, search/filter/pagination, Services UI |
-| 04 — Monitoring engine | ✅ Completed | _(this commit)_ | ✅ origin/main | Real HTTP/HTTPS probes, SSRF-safe DNS + redirect validation, scheduler, checks/incidents persistence |
-| 05 — Incidents & analytics | ⏳ Next | — | — | |
-| 06 — Frontend product experience | ⏳ Pending | — | — | |
+| 04 — Monitoring engine | ✅ Completed | `b03a6b6` | ✅ origin/main | Real HTTP/HTTPS probes, SSRF-safe DNS + redirect validation, scheduler, checks/incidents persistence |
+| 05 — Incidents & analytics | ✅ Completed | _(this commit)_ | ✅ origin/main | Incident triage endpoints, aggregation analytics (overview, trends, per-service) |
+| 06 — Frontend product experience | ⏳ Next | — | — | |
 | 07 — Alerts & product refinement | ⏳ Pending | — | — | |
 | 08 — Comprehensive testing & security | ⏳ Pending | — | — | |
 | 09 — Code0 assessment activities | ⏳ Pending | — | — | |
@@ -57,6 +57,24 @@
   - Services row actions include **Check now** (disabled while paused/in-flight) with status-aware toast feedback and cache invalidation.
 - **Tests:** 138 server tests pass, including 11 checker unit tests against a real local HTTP server and nock (200, redirect, degraded, 5xx/4xx, timeout, connection refused, loopback blocked, redirect SSRF to metadata/localhost, 3-hop limit, DNS answers private/IPv6 mixed blocked, DNS error, public resolution), incident unit tests (concurrent dedupe, resolution, reopening) and 14 monitoring integration tests (persistence, snapshot updates, timeout, incident lifecycle, concurrent dedupe, paused 409, ownership/auth, history filters/pagination, cascade, scheduler claim/skip/overlap-dedupe/incident lifecycle). 13 client tests pass.
 - **Verification:** typecheck ✅, lint ✅, build ✅.
-- **Commit:** see `git log --oneline`.
+- **Commit:** `b03a6b6`.
 - **Blockers:** none (scheduler runs in-process; multi-instance deployments would need an external lease).
-- **Next stage:** 05 — Incidents & Analytics.
+
+### Stage 05 — Incidents & Analytics
+
+- **Backend — incidents:**
+  - `GET /api/v1/incidents` — owner-scoped history, newest first, `serviceName` resolved per row; filters `status` (`open|acknowledged|resolved`), `serviceId`, `range` (`24h|7d|30d`); pagination metadata.
+  - `GET /api/v1/incidents/:id` — ownership-scoped detail with service name; cross-user and unknown ids return 404 `INCIDENT_NOT_FOUND`.
+  - `POST /api/v1/incidents/:id/acknowledge` — moves an active incident to `acknowledged` with timestamp + user; idempotent (original timestamp preserved); 409 `INCIDENT_RESOLVED` once resolved.
+  - `POST /api/v1/incidents/:id/resolve` — manual resolution records resolver, `resolvedAt`, computed `durationSec`, marks `active: false` and detaches `activeIncident` from the service without rewriting the last observed status; 409 when already resolved. A subsequent failed check opens a fresh incident.
+- **Backend — analytics (`/api/v1/analytics/*`, `range=24h|7d|30d`, optional owned `serviceId`):**
+  - Real MongoDB aggregation pipelines over `CheckResult` + `Incident` + `Service` collections (no mocked metrics).
+  - `GET /overview` — current service counts by status (total/enabled/paused + `byStatus`), windowed check stats (`total, up, degraded, down`, `availabilityPct = (up+degraded)/total*100`, `avgResponseMs` over reachable checks only), incident stats (`active`, `openedInRange`, `resolvedInRange`, `avgResolutionSec`). Rates are `null` when there is no data (never fake zeros).
+  - `GET /trends` — UTC-aligned buckets (`hour` for 24h, `day` for 7d/30d) via `$dateTrunc`, every bucket in the window emitted with explicit `null` rates for empty buckets.
+  - `GET /services` — per-service windowed check stats (including services with zero checks → null rates), current status, interval and last-check snapshot, sorted by name.
+  - Shared range/window utility (`utils/timeWindow.ts`) reused by check history and incidents.
+- **Tests:** 151 server tests pass (13 new: incident history filters/pagination/isolation/auth/id validation, acknowledge idempotency and 409, manual resolve + detach + reopen flow, real failed-check → acknowledge → recovery auto-resolve; analytics overview accuracy with reachable-only averages, null rates for empty data, incident window counts, hourly/daily trend buckets with null gaps, per-service breakdown, query validation, ownership 404s and auth).
+- **Verification:** typecheck ✅, lint ✅, server tests ✅.
+- **Commit:** see `git log --oneline`.
+- **Blockers:** none.
+- **Next stage:** 06 — Frontend Product Experience.

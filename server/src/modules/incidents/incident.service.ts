@@ -1,5 +1,16 @@
-import { Types } from 'mongoose';
-import { IncidentModel, type IncidentDocument } from './incident.model.js';
+import { Types, type QueryFilter } from 'mongoose';
+import { AppError } from '../../middleware/errorHandler.js';
+import { ServiceModel } from '../services/service.model.js';
+import { rangeStart } from '../../utils/timeWindow.js';
+import type { PaginationMeta } from '../services/service.service.js';
+import {
+  IncidentModel,
+  toIncidentDto,
+  type Incident,
+  type IncidentDocument,
+  type IncidentDto,
+} from './incident.model.js';
+import type { ListIncidentsQuery } from './incident.validators.js';
 
 export interface FailureRecordInput {
   serviceId: string;
@@ -99,4 +110,123 @@ export async function resolveActiveIncidentForService(
   incident.resolvedBy = null;
   await incident.save();
   return incident;
+}
+
+export interface PaginatedIncidents {
+  items: IncidentDto[];
+  pagination: PaginationMeta;
+}
+
+async function serviceNameMap(ownerId: string, serviceIds: string[]): Promise<Map<string, string>> {
+  if (serviceIds.length === 0) return new Map();
+  const services = await ServiceModel.find({ _id: { $in: serviceIds }, owner: ownerId })
+    .select('name')
+    .lean();
+  return new Map(services.map((service) => [String(service._id), service.name]));
+}
+
+function ownedFilter(ownerId: string, serviceId?: string | null): QueryFilter<Incident> {
+  const filter: QueryFilter<Incident> = { owner: new Types.ObjectId(ownerId) };
+  if (serviceId) filter.service = new Types.ObjectId(serviceId);
+  return filter;
+}
+
+export async function listIncidents(
+  ownerId: string,
+  query: ListIncidentsQuery,
+): Promise<PaginatedIncidents> {
+  const filter = ownedFilter(ownerId, query.serviceId);
+  if (query.status) filter.status = query.status;
+  if (query.range) {
+    filter.startedAt = { $gte: rangeStart(query.range) };
+  }
+
+  const skip = (query.page - 1) * query.limit;
+  const [documents, total] = await Promise.all([
+    IncidentModel.find(filter).sort({ startedAt: -1, _id: -1 }).skip(skip).limit(query.limit),
+    IncidentModel.countDocuments(filter),
+  ]);
+
+  const names = await serviceNameMap(ownerId, [
+    ...new Set(documents.map((document) => String(document.service))),
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(total / query.limit));
+  return {
+    items: documents.map((document) =>
+      toIncidentDto(document, names.get(String(document.service)) ?? null),
+    ),
+    pagination: {
+      page: query.page,
+      limit: query.limit,
+      total,
+      totalPages,
+      hasNextPage: query.page < totalPages,
+      hasPreviousPage: query.page > 1,
+    },
+  };
+}
+
+async function findOwnedIncidentOrThrow(ownerId: string, incidentId: string): Promise<IncidentDocument> {
+  const incident = await IncidentModel.findOne({ _id: incidentId, owner: ownerId });
+  if (!incident) {
+    // 404 (not 403) so other users cannot probe which incident ids exist.
+    throw new AppError(404, 'Incident not found', 'INCIDENT_NOT_FOUND');
+  }
+  return incident;
+}
+
+export async function getIncident(ownerId: string, incidentId: string): Promise<IncidentDto> {
+  const incident = await findOwnedIncidentOrThrow(ownerId, incidentId);
+  const names = await serviceNameMap(ownerId, [String(incident.service)]);
+  return toIncidentDto(incident, names.get(String(incident.service)) ?? null);
+}
+
+export async function acknowledgeIncident(
+  ownerId: string,
+  userId: string,
+  incidentId: string,
+): Promise<IncidentDto> {
+  const incident = await findOwnedIncidentOrThrow(ownerId, incidentId);
+  if (!incident.active) {
+    throw new AppError(409, 'This incident is already resolved', 'INCIDENT_RESOLVED');
+  }
+  // Acknowledging is idempotent: the first acknowledgement timestamp is preserved.
+  if (incident.status !== 'acknowledged') {
+    incident.status = 'acknowledged';
+    incident.acknowledgedAt = new Date();
+    incident.acknowledgedBy = new Types.ObjectId(userId);
+    await incident.save();
+  }
+  const names = await serviceNameMap(ownerId, [String(incident.service)]);
+  return toIncidentDto(incident, names.get(String(incident.service)) ?? null);
+}
+
+export async function resolveIncidentManually(
+  ownerId: string,
+  userId: string,
+  incidentId: string,
+): Promise<IncidentDto> {
+  const incident = await findOwnedIncidentOrThrow(ownerId, incidentId);
+  if (!incident.active) {
+    throw new AppError(409, 'This incident is already resolved', 'INCIDENT_RESOLVED');
+  }
+  const resolvedAt = new Date();
+  incident.active = false;
+  incident.status = 'resolved';
+  incident.resolvedAt = resolvedAt;
+  incident.resolvedBy = new Types.ObjectId(userId);
+  incident.durationSec = Math.max(
+    0,
+    Math.round((resolvedAt.getTime() - incident.startedAt.getTime()) / 1000),
+  );
+  await incident.save();
+  // Detach from the service snapshot without touching its last-check status; if the next
+  // check still fails, a fresh incident will be opened.
+  await ServiceModel.updateOne(
+    { _id: incident.service, owner: ownerId, activeIncident: incident._id },
+    { $set: { activeIncident: null } },
+  );
+  const names = await serviceNameMap(ownerId, [String(incident.service)]);
+  return toIncidentDto(incident, names.get(String(incident.service)) ?? null);
 }
