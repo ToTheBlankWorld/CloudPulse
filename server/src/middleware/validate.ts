@@ -15,8 +15,8 @@ export function validateBody<T>(schema: ZodType<T>): RequestHandler {
 
 const OBJECT_ID_PATTERN = /^[a-fA-F0-9]{24}$/;
 
-export function assertObjectId(value: string | undefined, label = 'id'): string {
-  if (!value || !OBJECT_ID_PATTERN.test(value)) {
+export function assertObjectId(value: unknown, label = 'id'): string {
+  if (typeof value !== 'string' || !OBJECT_ID_PATTERN.test(value)) {
     throw new AppError(400, `Invalid ${label}`, 'INVALID_IDENTIFIER');
   }
   return value;
