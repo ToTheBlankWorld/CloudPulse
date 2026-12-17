@@ -1,6 +1,7 @@
 import { Types, type QueryFilter } from 'mongoose';
 import { AppError } from '../../middleware/errorHandler.js';
 import { escapeRegex, validateTargetUrlSync } from '../monitoring/ssrf.js';
+import { deleteMonitoringDataForService } from '../monitoring/check.service.js';
 import {
   ServiceModel,
   toServiceDto,
@@ -171,6 +172,6 @@ export async function deleteService(ownerId: string, serviceId: string): Promise
   if (!deleted) {
     throw new AppError(404, 'Service not found', 'SERVICE_NOT_FOUND');
   }
-  // Related checks, incidents and alerts are removed by the deletion cascade
-  // wired in the monitoring/incidents/alerts modules once those collections exist.
+  // Cascade: remove recorded checks and incidents owned by this service.
+  await deleteMonitoringDataForService(serviceId);
 }

@@ -1,5 +1,12 @@
 import { apiRequest } from '@/services/api';
-import type { Paginated, Service, ServiceStatus } from '@/types/api';
+import type { CheckResult, Incident, Paginated, Service, ServiceStatus } from '@/types/api';
+
+export interface CheckRunResponse {
+  service: Service;
+  check: CheckResult;
+  incidentOpened: Incident | null;
+  incidentResolved: Incident | null;
+}
 
 export interface ListServicesParams {
   page?: number;
@@ -70,8 +77,8 @@ export const servicesApi = {
     await apiRequest<void>(`/services/${id}`, { method: 'DELETE' });
   },
 
-  async checkNow(id: string): Promise<{ service: Service; check: unknown }> {
-    return apiRequest<{ service: Service; check: unknown }>(`/services/${id}/check`, {
+  async checkNow(id: string): Promise<CheckRunResponse> {
+    return apiRequest<CheckRunResponse>(`/services/${id}/check`, {
       method: 'POST',
     });
   },

@@ -10,6 +10,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Activity,
   Search,
   Server,
   Trash2,
@@ -149,6 +150,35 @@ export default function ServicesPage() {
     },
     onError: (error) => {
       toast.error('Could not update monitoring', {
+        description: isApiError(error) ? error.message : 'Check your connection and try again.',
+      });
+    },
+  });
+
+  const checkMutation = useMutation({
+    mutationFn: (service: Service) => servicesApi.checkNow(service.id),
+    onSuccess: (result) => {
+      invalidateServiceData();
+      void queryClient.invalidateQueries({ queryKey: ['service', result.service.id] });
+      void queryClient.invalidateQueries({ queryKey: ['checks'] });
+      void queryClient.invalidateQueries({ queryKey: ['incidents'] });
+      const { service, check } = result;
+      if (service.status === 'down') {
+        toast.error(`${service.name} is down`, {
+          description: check.error ?? 'The endpoint did not respond as expected.',
+        });
+      } else if (service.status === 'degraded') {
+        toast.warning(`${service.name} is degraded`, {
+          description: `Responded with HTTP ${check.statusCode ?? '—'} in ${check.responseTimeMs} ms.`,
+        });
+      } else {
+        toast.success(`${service.name} is operational`, {
+          description: `HTTP ${check.statusCode ?? '—'} in ${check.responseTimeMs} ms.`,
+        });
+      }
+    },
+    onError: (error) => {
+      toast.error('Could not run a check', {
         description: isApiError(error) ? error.message : 'Check your connection and try again.',
       });
     },
@@ -447,6 +477,18 @@ export default function ServicesPage() {
                           <DropdownMenuContent align="end">
                             <DropdownMenuItem onSelect={() => openEdit(service)}>
                               <Pencil aria-hidden /> Edit service
+                            </DropdownMenuItem>
+                            <DropdownMenuItem
+                              disabled={
+                                !service.monitoringEnabled ||
+                                (checkMutation.isPending && checkMutation.variables?.id === service.id)
+                              }
+                              onSelect={() => checkMutation.mutate(service)}
+                            >
+                              <Activity aria-hidden />{' '}
+                              {checkMutation.isPending && checkMutation.variables?.id === service.id
+                                ? 'Checking…'
+                                : 'Check now'}
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               disabled={toggleMutation.isPending}

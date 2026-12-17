@@ -27,6 +27,42 @@ export interface CsrfResponse {
 
 export type ServiceStatus = 'unknown' | 'operational' | 'degraded' | 'down' | 'paused';
 
+export type CheckStatus = 'up' | 'degraded' | 'down';
+
+export interface CheckResult {
+  id: string;
+  serviceId: string;
+  serviceName: string | null;
+  timestamp: string;
+  status: CheckStatus;
+  statusCode: number | null;
+  responseTimeMs: number;
+  error: string | null;
+  errorType: string | null;
+  trigger: 'scheduled' | 'manual';
+}
+
+export type IncidentStatus = 'open' | 'acknowledged' | 'resolved';
+
+export interface Incident {
+  id: string;
+  serviceId: string;
+  serviceName?: string | null;
+  status: IncidentStatus;
+  active: boolean;
+  startedAt: string;
+  acknowledgedAt: string | null;
+  resolvedAt: string | null;
+  durationSec: number | null;
+  failureReason: string;
+  errorType: string | null;
+  lastError: string | null;
+  lastFailedAt: string;
+  failureCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Service {
   id: string;
   name: string;

@@ -43,3 +43,10 @@ export const authRateLimiter = createRateLimiter({
   limit: env.authRateLimitMax,
   message: 'Too many authentication attempts. Please try again in a few minutes.',
 });
+
+// Manual probes hit third-party targets, so keep them deliberately modest per IP.
+export const manualCheckRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  limit: 20,
+  message: 'Too many manual checks. Please wait a moment before checking again.',
+});

@@ -3,6 +3,7 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { connectDatabase, disconnectDatabase } from './database/connection.js';
+import { monitorScheduler } from './modules/monitoring/scheduler.js';
 
 type ShutdownHook = () => Promise<void> | void;
 
@@ -22,6 +23,10 @@ async function main(): Promise<void> {
     instance.once('error', reject);
   });
   logger.info({ port: env.port, env: env.nodeEnv }, 'CloudPulse API listening');
+
+  // Background monitoring runs inside the API process (single instance per deployment).
+  monitorScheduler.start();
+  onShutdown(() => monitorScheduler.stop());
 
   let shuttingDown = false;
   const shutdown = async (signal: string, exitCode = 0): Promise<void> => {

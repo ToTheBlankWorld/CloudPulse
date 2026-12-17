@@ -2,7 +2,7 @@
 
 > Updated after every stage. This file is the source of truth for resuming work.
 
-## Current stage: 03 — Service Management (completed)
+## Current stage: 04 — Monitoring Engine (completed)
 
 ### Stage history
 
@@ -11,9 +11,9 @@
 | 00 — Repository audit & environment | ✅ Completed | `ed41542` | ✅ origin/main | Atlas `ping` verified on `cloudpulse` |
 | 01 — Architecture & project foundation | ✅ Completed | `e1ba5c4` | ✅ origin/main | Modular MERN foundation, health endpoints, design tokens, test harness |
 | 02 — Authentication & security | ✅ Completed | `5fe0149` | ✅ origin/main | Cookie JWT sessions, refresh rotation, CSRF, rate limits, auth UI |
-| 03 — Service management | ✅ Completed | _(this commit)_ | ✅ origin/main | Ownership-scoped CRUD, SSRF-aware URL policy, search/filter/pagination, Services UI |
-| 04 — Monitoring engine | ⏳ Next | — | — | |
-| 05 — Incidents & analytics | ⏳ Pending | — | — | |
+| 03 — Service management | ✅ Completed | `3084a5d` | ✅ origin/main | Ownership-scoped CRUD, SSRF-aware URL policy, search/filter/pagination, Services UI |
+| 04 — Monitoring engine | ✅ Completed | _(this commit)_ | ✅ origin/main | Real HTTP/HTTPS probes, SSRF-safe DNS + redirect validation, scheduler, checks/incidents persistence |
+| 05 — Incidents & analytics | ⏳ Next | — | — | |
 | 06 — Frontend product experience | ⏳ Pending | — | — | |
 | 07 — Alerts & product refinement | ⏳ Pending | — | — | |
 | 08 — Comprehensive testing & security | ⏳ Pending | — | — | |
@@ -35,7 +35,28 @@
   - Services page: debounced search, status/enabled filters, sorting, pagination, loading skeletons, error retry, contextual empty states, row actions (edit, pause/resume, delete with confirmation), responsive table.
   - `ServiceFormDialog` with RHF + Zod, server field-error mapping, pause switch.
 - **Tests:** 103 server tests (SSRF policy, services integration, auth, users, rate limiter, health) and 13 client tests (ServicesPage + auth + primitives) pass.
+- **Commit:** `3084a5d`.
+- **Blockers:** none.
+
+### Stage 04 — Monitoring Engine
+
+- **Backend:**
+  - `monitoring/checker.ts`: real `http`/`https` GET probe built for SSRF safety:
+    - fresh non-pooled connection per check with a custom `lookup` that validates **every** DNS answer against the SSRF IP policy at connect time (IPv4 + IPv6; private/loopback/link-local/reserved blocked unless `MONITOR_ALLOW_PRIVATE_TARGETS=true` for tests);
+    - manual redirect handling (max 3 hops), each redirect target re-validated with the same URL/IP policy;
+    - hard wall-clock timeout across DNS + connect + headers + redirects, destroys sockets and releases responses after headers (bodies are never downloaded);
+    - status classification: `up` = HTTP 200–399 within timeout; `degraded` = reachable but `responseTimeMs > slowThresholdMs`; `down` = non-2xx/3xx or timeout / DNS / connection / TLS / blocked / redirect failure, with safe user-facing error messages and stable `errorType`.
+  - `CheckResult` model with service/owner/timestamp indexes and TTL retention index (`MONITOR_CHECK_RETENTION_DAYS`).
+  - `Incident` model with statuses `open | acknowledged | resolved`, `active` dedupe flag and a partial unique index (`{ service: 1 }` where `active: true`) guaranteeing at most one active incident per service; concurrent-failure race handled by attaching to the existing incident.
+  - Check orchestration (`monitoring/check.service.ts`): persists every check, updates the service snapshot (status, last status code/response time/error, consecutive counters, `lastStatusChangeAt`, `nextCheckAt`), opens/updates an incident on `down`, auto-resolves the active incident with computed duration when checks reach `up`/`degraded` (acknowledgement state preserved until resolution). Reloads the service after the probe so edits/pauses/deletions during a probe are respected. In-process in-flight map deduplicates concurrent scheduled/manual probes per service.
+  - Background scheduler (`monitoring/scheduler.ts`): single-flight ticks on `MONITOR_TICK_MS`, atomically claims due enabled services via `findOneAndUpdate` with an aggregation pipeline reservation (advances `nextCheckAt` by `intervalSec`), bounded concurrency (`MONITOR_CONCURRENCY`), graceful `stop()` waits for active tick; started and shut down with the API process (`server.ts`), disabled when `MONITOR_ENABLED=false`.
+  - Endpoints: `POST /api/v1/services/:id/check` (manual probe with dedicated 20/min rate limiter; 404 cross-user, 409 when paused), `GET /api/v1/services/:id/checks` (per-service paginated history with `status`, `range`), `GET /api/v1/monitoring/checks` (owner-wide history with `serviceId`, `status`, `range`).
+  - Service deletion now cascades checks and incidents.
+- **Frontend:**
+  - Shared `CheckResult` / `Incident` DTO types and typed `servicesApi.checkNow` response.
+  - Services row actions include **Check now** (disabled while paused/in-flight) with status-aware toast feedback and cache invalidation.
+- **Tests:** 138 server tests pass, including 11 checker unit tests against a real local HTTP server and nock (200, redirect, degraded, 5xx/4xx, timeout, connection refused, loopback blocked, redirect SSRF to metadata/localhost, 3-hop limit, DNS answers private/IPv6 mixed blocked, DNS error, public resolution), incident unit tests (concurrent dedupe, resolution, reopening) and 14 monitoring integration tests (persistence, snapshot updates, timeout, incident lifecycle, concurrent dedupe, paused 409, ownership/auth, history filters/pagination, cascade, scheduler claim/skip/overlap-dedupe/incident lifecycle). 13 client tests pass.
 - **Verification:** typecheck ✅, lint ✅, build ✅.
 - **Commit:** see `git log --oneline`.
-- **Blockers:** none.
-- **Next stage:** 04 — Monitoring Engine.
+- **Blockers:** none (scheduler runs in-process; multi-instance deployments would need an external lease).
+- **Next stage:** 05 — Incidents & Analytics.
