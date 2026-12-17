@@ -1,0 +1,115 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AuthProvider, useAuth } from '@/features/auth/auth-context';
+import { ApiError } from '@/services/api';
+import type { User } from '@/types/api';
+
+const { authApiMock } = vi.hoisted(() => ({
+  authApiMock: {
+    me: vi.fn(),
+    login: vi.fn(),
+    register: vi.fn(),
+    logout: vi.fn(),
+    updateProfile: vi.fn(),
+    changePassword: vi.fn(),
+  },
+}));
+
+vi.mock('@/services/auth', () => ({ authApi: authApiMock }));
+
+const fakeUser: User = {
+  id: '507f1f77bcf86cd799439011',
+  name: 'Alex Morgan',
+  email: 'alex@example.com',
+  role: 'user',
+  alertPreferences: { emailEnabled: true, notifyOnDown: true, notifyOnRecovery: true, alertEmail: null },
+  createdAt: '2026-12-17T10:00:00.000Z',
+  updatedAt: '2026-12-17T10:00:00.000Z',
+};
+
+function SessionProbe() {
+  const { user, isLoading, login, logout } = useAuth();
+  return (
+    <div>
+      <span data-testid="session-state">
+        {isLoading ? 'loading' : user ? `${user.name} <${user.email}>` : 'signed-out'}
+      </span>
+      <button
+        type="button"
+        onClick={() => {
+          void login({ email: 'alex@example.com', password: 'CloudPulse123' }).catch(() => undefined);
+        }}
+      >
+        Test sign in
+      </button>
+      <button
+        type="button"
+        onClick={() => {
+          void logout().catch(() => undefined);
+        }}
+      >
+        Test sign out
+      </button>
+    </div>
+  );
+}
+
+function renderProvider() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  queryClient.setQueryData(['services', 'list'], { items: ['stale-from-previous-identity'] });
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <SessionProbe />
+      </AuthProvider>
+    </QueryClientProvider>,
+  );
+  return { queryClient, ...view };
+}
+
+describe('AuthProvider', () => {
+  beforeEach(() => {
+    for (const fn of Object.values(authApiMock)) fn.mockReset();
+  });
+
+  it('updates the mounted session observer on login and logout while pruning other cached queries', async () => {
+    authApiMock.me.mockRejectedValueOnce(
+      new ApiError(401, 'UNAUTHENTICATED', 'Authentication required'),
+    );
+    authApiMock.login.mockResolvedValueOnce(fakeUser);
+    authApiMock.logout.mockResolvedValueOnce(undefined);
+    const user = userEvent.setup();
+    const { queryClient } = renderProvider();
+
+    expect(await screen.findByText('signed-out')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Test sign in' }));
+    expect(await screen.findByText('Alex Morgan <alex@example.com>')).toBeInTheDocument();
+    expect(queryClient.getQueryData(['services', 'list'])).toBeUndefined();
+
+    queryClient.setQueryData(['services', 'list'], { items: ['stale-from-previous-identity'] });
+    await user.click(screen.getByRole('button', { name: 'Test sign out' }));
+
+    await waitFor(() => expect(screen.getByTestId('session-state')).toHaveTextContent('signed-out'));
+    expect(authApiMock.logout).toHaveBeenCalledTimes(1);
+    expect(authApiMock.me).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryData(['services', 'list'])).toBeUndefined();
+  });
+
+  it('clears the local session even when the logout request fails', async () => {
+    authApiMock.me.mockResolvedValueOnce(fakeUser);
+    authApiMock.logout.mockRejectedValueOnce(new ApiError(500, 'INTERNAL_ERROR', 'Server failure'));
+    const user = userEvent.setup();
+    const { queryClient } = renderProvider();
+
+    expect(await screen.findByText('Alex Morgan <alex@example.com>')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Test sign out' }));
+
+    await waitFor(() => expect(screen.getByTestId('session-state')).toHaveTextContent('signed-out'));
+    expect(queryClient.getQueryData(['services', 'list'])).toBeUndefined();
+  });
+});

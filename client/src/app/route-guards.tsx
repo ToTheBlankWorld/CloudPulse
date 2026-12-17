@@ -30,9 +30,25 @@ export function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>;
 }
 
+/** Resolves a safe in-app destination after authentication; never leaves CloudPulse. */
+export function resolvePostAuthPath(state: unknown): string {
+  const from = (state as { from?: unknown } | null)?.from;
+  if (
+    typeof from === 'string' &&
+    from.startsWith('/') &&
+    !from.startsWith('//') &&
+    from !== '/login' &&
+    from !== '/register'
+  ) {
+    return from;
+  }
+  return '/';
+}
+
 export function GuestOnly({ children }: { children: ReactNode }) {
   const { user, isLoading } = useAuth();
+  const location = useLocation();
   if (isLoading) return <FullPageLoader />;
-  if (user) return <Navigate to="/" replace />;
+  if (user) return <Navigate to={resolvePostAuthPath(location.state)} replace />;
   return <>{children}</>;
 }

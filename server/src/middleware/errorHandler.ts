@@ -42,6 +42,10 @@ interface MongoLikeError {
   keyValue?: Record<string, unknown>;
   name?: string;
   errors?: Record<string, { message?: string; path?: string }>;
+  /** body-parser / http-errors style fields. */
+  type?: string;
+  status?: number;
+  statusCode?: number;
 }
 
 function isZodError(error: unknown): error is ZodError {
@@ -90,7 +94,18 @@ export const errorHandler: ErrorRequestHandler = (error, req, res, next) => {
     message = 'Request body contains invalid JSON';
   } else {
     const mongoError = error as MongoLikeError;
-    if (mongoError?.code === 11000) {
+    if (mongoError?.type === 'entity.too.large' || mongoError?.status === 413) {
+      statusCode = 413;
+      code = 'PAYLOAD_TOO_LARGE';
+      message = 'Request body is too large';
+    } else if (
+      mongoError?.type === 'charset.unsupported' ||
+      mongoError?.type === 'encoding.unsupported'
+    ) {
+      statusCode = 415;
+      code = 'UNSUPPORTED_MEDIA_TYPE';
+      message = 'Request body encoding is not supported';
+    } else if (mongoError?.code === 11000) {
       statusCode = 409;
       code = 'CONFLICT';
       message = 'A record with the same unique value already exists';

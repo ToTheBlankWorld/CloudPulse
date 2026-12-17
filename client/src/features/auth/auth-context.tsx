@@ -27,6 +27,20 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient();
 
+  // Updates the session and drops every other cached query from a previous identity.
+  // The mounted `useQuery` observer for `['auth', 'me']` must stay attached, so the
+  // cache is pruned selectively instead of calling `queryClient.clear()`.
+  const applySession = useCallback(
+    (user: User | null) => {
+      void queryClient.cancelQueries();
+      queryClient.removeQueries({
+        predicate: (query) => query.queryKey[0] !== 'auth' || query.queryKey[1] !== 'me',
+      });
+      queryClient.setQueryData(AUTH_QUERY_KEY, user);
+    },
+    [queryClient],
+  );
+
   const meQuery = useQuery<User | null>({
     queryKey: AUTH_QUERY_KEY,
     queryFn: async () => {
@@ -46,16 +60,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     mutationFn: authApi.login,
     onSuccess: (user) => {
       // Wipe any cached data from a previous identity before switching sessions.
-      queryClient.clear();
-      queryClient.setQueryData(AUTH_QUERY_KEY, user);
+      applySession(user);
     },
   });
 
   const registerMutation = useMutation({
     mutationFn: authApi.register,
     onSuccess: (user) => {
-      queryClient.clear();
-      queryClient.setQueryData(AUTH_QUERY_KEY, user);
+      applySession(user);
     },
   });
 
@@ -69,10 +81,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await authApi.logout();
     } finally {
-      queryClient.clear();
-      queryClient.setQueryData(AUTH_QUERY_KEY, null);
+      applySession(null);
     }
-  }, [queryClient]);
+  }, [applySession]);
 
   const refreshUser = useCallback(async () => {
     const user = await authApi.me();

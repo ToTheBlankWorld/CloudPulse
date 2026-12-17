@@ -2,7 +2,7 @@
 
 > Updated after every stage. This file is the source of truth for resuming work.
 
-## Current stage: 07 — Alerts & Product Refinement (completed)
+## Current stage: 08 — Comprehensive Testing & Security (completed)
 
 ### Stage history
 
@@ -15,9 +15,9 @@
 | 04 — Monitoring engine | ✅ Completed | `b03a6b6` | ✅ origin/main | Real HTTP/HTTPS probes, SSRF-safe DNS + redirect validation, scheduler, checks/incidents persistence |
 | 05 — Incidents & analytics | ✅ Completed | `48b6376` | ✅ origin/main | Incident triage endpoints, aggregation analytics (overview, trends, per-service) |
 | 06 — Frontend product experience | ✅ Completed | `735ed54` | ✅ origin/main | Overview, Service detail, History, Incidents, Analytics, Alert & User settings pages |
-| 07 — Alerts & product refinement | ✅ Completed | _(this commit)_ | ✅ origin/main | SMTP alert delivery with honest sent/failed/skipped states, dedupe, test email, delivery log UI |
-| 08 — Comprehensive testing & security | ⏳ Next | — | — | |
-| 09 — Code0 assessment activities | ⏳ Pending | — | — | |
+| 07 — Alerts & product refinement | ✅ Completed | `1821534` | ✅ origin/main | SMTP alert delivery with honest sent/failed/skipped states, dedupe, test email, delivery log UI |
+| 08 — Comprehensive testing & security | ✅ Completed | _(this commit)_ | ✅ origin/main | Security headers/CORS/CSRF/input hardening tests, Pino redaction, page + API-client tests, Playwright E2E against isolated in-memory stack, bug fixes, security review + testing strategy docs |
+| 09 — Code0 assessment activities | ⏳ Next | — | — | |
 | 10 — Deployment | ⏳ Pending | — | — | |
 | 11 — Documentation & final delivery | ⏳ Pending | — | — | |
 
@@ -118,3 +118,34 @@
 - **Commit:** see `git log --oneline`.
 - **Blockers / notes:** No real SMTP credentials exist in this environment, so real outbound email was not delivered; the skipped path is exercised end-to-end against the real unconfigured sender and sent/failed paths are verified through the sender boundary with injected fake transports/fake senders. Live SMTP delivery remains to be confirmed once credentials are supplied.
 - **Next stage:** 08 — Comprehensive Testing & Security.
+
+### Stage 08 — Comprehensive Testing & Security
+
+- **Server hardening:**
+  - `middleware/errorHandler.ts` now maps body-parser failures to the structured error envelope: `entity.too.large` / status 413 → `413 PAYLOAD_TOO_LARGE`, unsupported charset/encoding → `415 UNSUPPORTED_MEDIA_TYPE` (previously fell through to a generic `500`). Stack traces/hints remain non-production only.
+  - `config/logger.ts` exports `LOG_REDACT_PATHS` and `loggerOptions`; Pino censors `req.headers.authorization`, `req.headers.cookie`, `req.headers["x-csrf-token"]`, `res.headers["set-cookie"]`, `password`, `newPassword`, `currentPassword`, `passwordHash`, `accessToken`, `refreshToken` and one-level nested variants with `[redacted]`.
+- **New server security tests:**
+  - `tests/integration/security.test.ts` (10 tests): Helmet headers (CSP `default-src 'self'`, HSTS, nosniff, frame options, referrer policy, cross-origin resource policy) + hidden `x-powered-by` + minimal health payload; CORS allow/deny + preflight; CSRF blocks cookie-authenticated mutations with missing/wrong/short tokens and allows safe reads + valid mutations; malformed JSON `400 MALFORMED_JSON`; oversized body `413 PAYLOAD_TOO_LARGE`; NoSQL operator payloads rejected; unexpected fields + prototype-pollution keys rejected without mutating prototypes; regex-escaped search; safe structured errors for invalid ids/unknown routes; cross-user resource access does not reveal ownership.
+  - `tests/unit/logger.test.ts` (2 tests): real Pino instance redacts all sensitive fields; every exported redaction path is covered.
+- **New client tests (7 files, 32 tests → client total 16 files / 75 tests):**
+  - `src/services/api.test.ts` (7): CSRF bootstrap from a missing cookie and cookie reuse, `X-CSRF-Token` on mutations, `204` handling, structured `ApiError` parsing + non-JSON fallback, 401 → single-flight refresh → single retry, `skipRefresh`, CSRF bootstrap failure.
+  - `src/features/auth/auth-context.test.tsx` (2): mounted session observer updates on login/logout while other cached queries are pruned; local session cleared even when logout request fails.
+  - `src/app/route-guards.test.tsx` (4): loader, signed-out redirect to `/login` with state, signed-in `GuestOnly` redirect, post-login return to the originally requested in-app route.
+  - `src/features/auth/RegisterPage.test.tsx` (4), `src/features/settings/UserSettingsPage.test.tsx` (7), `src/features/history/MonitoringHistoryPage.test.tsx` (4), `src/features/errors/errors.test.tsx` (4): registration validation/server errors, profile + password forms (dirty state, `EMAIL_IN_USE`/`INVALID_PASSWORD`, reset), URL-synced history filters/pagination/empty/error states, `ErrorBoundary` fallback and standalone/in-shell 404.
+- **End-to-end testing:**
+  - `scripts/e2e-stack.mjs` boots an isolated stack: `mongodb-memory-server` (database `cloudpulse_e2e`, Atlas never touched) → built API on `127.0.0.1:5055` with per-run random JWT secrets in memory, `NODE_ENV=development`, `COOKIE_SECURE=false`, `MONITOR_ENABLED=true`, `MONITOR_TICK_MS=1000`, `MONITOR_ALLOW_PRIVATE_TARGETS=true`, `RATE_LIMIT_ENABLED=true`, generous auth/API limits, blank SMTP (honest `skipped`) → controllable target on `127.0.0.1:5099` (`GET /health`: `ok`→200, `fail`→503, `slow`→delayed 200; `GET/POST /__control` `{mode}`) → `vite preview` of `client/dist` on `127.0.0.1:4173` proxying `/api` to the API.
+  - `client/vite.config.ts`: dev and preview proxy targets now read `API_PROXY_TARGET` (default `http://localhost:5000`).
+  - `playwright.config.ts`: Chromium Desktop Chrome 1366×900, single worker, not parallel, retries only on CI, trace + screenshot on failure, HTML report in git-ignored `playwright-report/`, `webServer` starts `node scripts/e2e-stack.mjs` (`E2E_EXTERNAL_STACK` opts out). Root `test:e2e` = `npm run build && playwright test`.
+  - `e2e/cloudpulse.spec.ts` (2 tests):
+    1. Full journey — signed-out `/` → `/login`; invalid credentials error; register unique account → empty Overview; add service pointing at `http://127.0.0.1:5099/health` via dialog → open detail from the Services table link; healthy `Check now` → `Operational` + no incident banner; target `fail` → `Check now` → `Down` + active-incident banner; Incidents page → `Acknowledge` (badge updates, button disappears) → `Resolve` with confirmation dialog → `Resolved`; recovery check auto-resolves; another failure opens a second incident and recovery auto-resolves it; Incidents lists 2 resolved incidents, `Open` filter shows the empty state, `All` restores; History shows `Up`/`Down` rows, service link and pagination summary; Analytics shows per-service breakdown with a real `%`; Alert settings shows `Not configured` + `Provider: none`, `Send test email` → toast `Test alert recorded as skipped` and a `Test`/`Skipped` row for the account email; account menu sign-out → `/login`, visiting `/services` redirects to `/login`, signing back in returns to `/services` with the service visible; reload persists the session; clearing only `cp_access` and reloading transparently refreshes via `cp_refresh`; unknown authenticated route shows `Page not found` and `Back to workspace` returns to Overview.
+    2. Unauthenticated visits to `/incidents`, `/analytics`, `/settings/alerts`, `/services` all redirect to `/login`.
+- **Real bugs found and fixed by the new tests:**
+  - **Stale session after sign-out:** `AuthProvider` called `queryClient.clear()`, which detached the mounted `['auth','me']` observer before `setQueryData(..., null)`; the SPA kept rendering the authenticated shell and bounced `/login` → `/`. Replaced with `applySession` (cancels queries, removes all non-auth queries, updates the mounted auth query) used by login, register and logout; logout also clears the local session if the API request fails. Regression: `auth-context.test.tsx` + E2E sign-out/protected redirect.
+  - **Post-login redirect lost:** `GuestOnly` always redirected authenticated users to `/` before `LoginPage` navigated to `location.state.from`. Both now use `resolvePostAuthPath` (in-app paths only; rejects `//host`, `/login`, `/register`). Regression: `route-guards.test.tsx` + E2E return to `/services`.
+  - **Services table had no detail link:** the service name in `ServicesPage` is now a `Link` to `/services/:id`.
+  - Oversized/unsupported-encoding bodies returned `500` → now `413`/`415`; log redaction contract made explicit and unit tested.
+- **Documentation:** `docs/testing/testing-strategy.md` (test pyramid, commands, per-file coverage map, E2E topology and journey, uncovered areas, verified run) and `docs/security/security-review.md` (trust boundaries, controls per area, test mapping, Stage 08 fixes, residual risks, production checklist).
+- **Verification:** typecheck ✅; lint ✅; `test:server` ✅ 15 files / 178 tests (6 unit / 88, 9 integration / 90); `test:client` ✅ 16 files / 75 tests; `build` ✅; `test:e2e` ✅ 2/2 Chromium; `npm audit` (full and `--omit=dev`) ✅ 0 vulnerabilities. After E2E, ports 4173/5055/5099 are free and no `mongod` process remains.
+- **Commit:** `_(this commit)_`.
+- **Blockers / notes:** No blockers for Stage 08. Intentionally outside automated coverage: real SMTP delivery (no credentials), real internet targets (SSRF policy exercised against loopback/nock), Atlas (verified separately in Stage 00), browsers other than Chromium, load/soak tests. Residual security limitations (no email verification/step-up for email change, in-memory rate-limit store per process, no per-account lockout) are listed in `docs/security/security-review.md`.
+- **Next stage:** 09 — Code0 assessment activities.

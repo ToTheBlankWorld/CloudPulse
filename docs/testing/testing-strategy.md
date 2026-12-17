@@ -1,0 +1,142 @@
+# CloudPulse — Testing Strategy & Evidence
+
+> Last verified: 2026-12-18 (Stage 08). Every number in this document comes from a real run in this workspace.
+
+## 1. Test pyramid
+
+| Layer | Tooling | Scope | Files / tests |
+| --- | --- | --- | --- |
+| Server unit | Vitest | SSRF URL/IP policy, HTTP checker against a real local server, incident model races, rate limiters, SMTP sender boundary, log redaction | 6 files / 88 tests |
+| Server integration | Vitest + Supertest + `mongodb-memory-server` | Real Express app + real Mongoose models on an ephemeral MongoDB: health, auth, users, services, monitoring, incidents, analytics, alerts, security | 9 files / 90 tests |
+| Client component / unit | Vitest + React Testing Library + jsdom + user-event | Pages (Login, Register, Overview, Services, ServiceDetail, History, Incidents, Analytics, Alert settings, User settings), route guards, error boundary, 404, `apiRequest`/CSRF/refresh client, `AuthProvider`, primitives | 16 files / 75 tests |
+| End-to-end | Playwright (Chromium) | Built SPA + built API + in-memory MongoDB + controllable target endpoint: full user journey and unauthenticated deep-link protection | 1 spec / 2 tests |
+
+**Totals at Stage 08:** 178 server tests across 15 files, 75 client tests across 16 files, 2 Playwright E2E tests.
+
+## 2. Commands
+
+Run from the repository root (`E:\Projects\CloudPulse`). On this Windows machine npm is invoked as `& "C:\Program Files\nodejs\npm.cmd" <script>`.
+
+| Command | What it does |
+| --- | --- |
+| `npm run typecheck` | `tsc --noEmit` for server and client |
+| `npm run lint` | ESLint 10 flat config over server, client, scripts, e2e and config files |
+| `npm run test:server` | Vitest server suite (15 files, 178 tests) |
+| `npm run test:client` | Vitest client suite (16 files, 75 tests) |
+| `npm run build` | Builds `server/dist` and the client production bundle (`client/dist`) |
+| `npm run test:e2e` | Runs `npm run build`, then Playwright; Playwright boots `scripts/e2e-stack.mjs` automatically |
+| `npm run test` | `test:server` followed by `test:client` |
+
+Single file examples: `npm run test -w server -- tests/integration/security.test.ts`, `npm run test -w client -- src/services/api.test.ts`.
+
+**Playwright prerequisite (one-time per machine):** `npm exec playwright install chromium`. Chromium is already installed on this machine (`chromium-1259` / `chromium_headless_shell-1259` under `%LOCALAPPDATA%\ms-playwright`).
+
+## 3. Server tests
+
+- Harness: `server/vitest.config.ts` (`fileParallelism: false`, setup file `server/tests/setup.ts`).
+- `server/tests/setup.ts` does **not** load any `.env` file. It forces `NODE_ENV=test`, starts `mongodb-memory-server`, connects Mongoose to a throwaway database, and clears all collections before every test. `server/src/config/env.ts` ignores dotenv files in test mode and the logger is silent.
+- Rate limiters are disabled by env in tests (`RATE_LIMIT_ENABLED=false`) so they never interfere with unrelated assertions; limiter behaviour is tested directly in `tests/unit/rateLimit.test.ts`.
+- External HTTP is never used: the checker tests talk to a loopback HTTP server and `nock`, and `MONITOR_ALLOW_PRIVATE_TARGETS=true` is test-only.
+
+Coverage by file:
+
+| File | Focus |
+| --- | --- |
+| `integration/auth.test.ts` | Register/login, cookie flags, refresh rotation + replay rejection, logout revocation, password change invalidates sessions, rate-limit config |
+| `integration/users.test.ts` | Profile updates, duplicate email, alert preferences, password change, auth requirements |
+| `integration/services.test.ts` | Owner-scoped CRUD, SSRF URL policy error paths, strict validation/mass assignment, search escaping, filters/sort/pagination |
+| `integration/monitoring.test.ts` | Manual checks, snapshot updates, timeouts, incident open/update/resolve lifecycle, concurrent dedupe, paused 409, history filters/pagination, cascade delete, scheduler claim/skip/overlap |
+| `integration/incidents.test.ts` | List filters (`status`, `active`, `serviceId`, `range`), pagination, detail, acknowledge idempotency, resolve 409, reopen flow, cross-user isolation |
+| `integration/analytics.test.ts` | Aggregation accuracy, null rates with no data, reachable-only averages, UTC trend buckets with null gaps, service breakdown, ownership |
+| `integration/alerts.test.ts` | Unconfigured `skipped` state (down/recovery/test), dedupe per incident/type, preference gating, manual resolve vs reopen, failed/throw senders never break checks, filters/pagination/cascade, isolation |
+| `integration/security.test.ts` | Helmet headers + no fingerprint, CORS allow/deny, CSRF missing/wrong token, malformed JSON 400, oversized body 413, NoSQL operator rejection, unexpected/prototype-pollution fields, regex-escaped search, safe error envelopes, cross-user 404 non-disclosure |
+| `integration/health.test.ts` | Liveness payload, DB state, 404 envelope |
+| `unit/checker.test.ts` | Real local HTTP target: 200, redirect, degraded, 4xx/5xx, timeout, refused, loopback block, redirect SSRF, 3-hop limit, mixed DNS answers, DNS failure |
+| `unit/ssrf.test.ts` | URL normalization/policy and literal/obfuscated IPv4/IPv6 ranges |
+| `unit/incident.test.ts` | Concurrent dedupe (partial unique index), resolution, reopening |
+| `unit/rateLimit.test.ts` | 429 envelope and standard headers from a real limiter instance |
+| `unit/emailSender.test.ts` | Skipped when unconfigured, fake transport sent/rejected/error paths, no raw SMTP error leakage |
+| `unit/logger.test.ts` | Pino redaction contract: cookies, Authorization, `x-csrf-token`, passwords, tokens are censored in real log output |
+
+## 4. Client tests
+
+- Harness: `client/vitest.config.ts` + `client/test/setup.ts` (jest-dom matchers, polyfills for pointer capture, `scrollIntoView`, `ResizeObserver`). Tests run in jsdom with `@testing-library/react` and `user-event`.
+- Components that need routing are wrapped in `MemoryRouter`; data-fetching pages are wrapped in a fresh `QueryClientProvider` with retries disabled. API modules (`@/services/*`), auth context and `sonner` are mocked per test file.
+
+Highlighted files:
+
+- `src/services/api.test.ts` — CSRF bootstrap from missing cookie, cookie reuse, CSRF header on mutations, `204` handling, structured `ApiError` parsing and non-JSON fallback, 401 → single-flight refresh → retry, `skipRefresh`, CSRF bootstrap failure.
+- `src/features/auth/auth-context.test.tsx` — session observer updates on login/logout, other cached queries pruned, local session cleared even when the logout request fails (regression for the E2E logout bug).
+- `src/app/route-guards.test.tsx` — loader state, signed-out redirect, signed-in home redirect, and returning to the originally requested route after login.
+- `src/features/auth/RegisterPage.test.tsx`, `src/features/settings/UserSettingsPage.test.tsx`, `src/features/history/MonitoringHistoryPage.test.tsx` — form validation, server field-error mapping (`EMAIL_IN_USE`, `INVALID_PASSWORD`), dirty-state save/reset, URL-synced filters, empty/error/retry states and pagination.
+- `src/features/errors/errors.test.tsx` — `ErrorBoundary` fallback and standalone/in-shell `NotFoundPage`.
+- Page suites: `OverviewPage` (3), `ServicesPage` (5), `ServiceDetailPage` (5), `IncidentsPage` (6), `AnalyticsPage` (4), `AlertSettingsPage` (12), `LoginPage` (4), plus `lib/utils` (2) and `components/ui/button` (2).
+
+## 5. End-to-end stack
+
+`npm run test:e2e` builds both workspaces and Playwright starts `scripts/e2e-stack.mjs` as its `webServer` (`playwright.config.ts`). Stack topology:
+
+```
+Playwright (Chromium, http://127.0.0.1:4173)
+   │  same-origin /api requests
+   ▼
+Vite preview (client/dist, 127.0.0.1:4173) ──proxy──► CloudPulse API (server/dist, 127.0.0.1:5055)
+                                                              │
+                                                              ├─► mongodb-memory-server (ephemeral, database cloudpulse_e2e)
+                                                              └─► controllable target (127.0.0.1:5099)
+```
+
+Isolation and honesty guarantees:
+
+- **No Atlas**: the API receives the in-memory MongoDB URI; the root `.env` database is never touched.
+- **No real SMTP**: `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` are blank, so the real sender path returns `skipped`; the E2E asserts the UI shows `Not configured`, the `Test alert recorded as skipped` toast and a `Skipped` log row.
+- **No real secrets**: JWT secrets are generated with `randomBytes(48)` for the spawned process and never printed or persisted; cookies use `COOKIE_SECURE=false` over loopback HTTP.
+- **Test-only server settings**: `NODE_ENV=development`, `MONITOR_ENABLED=true`, `MONITOR_TICK_MS=1000`, `MONITOR_ALLOW_PRIVATE_TARGETS=true`, `RATE_LIMIT_ENABLED=true`, generous auth/API limits so the journey is not throttled.
+- **Controllable target** on `127.0.0.1:5099`: `GET /health` returns `200` in `ok` mode, `503` in `fail` mode (and a delayed `200` in `slow` mode); `POST /__control` with `{ "mode": "ok" | "fail" | "slow" }` switches modes. Only bound to loopback.
+- `playwright.config.ts` runs one worker, `fullyParallel: false`, retries only on CI, keeps traces and screenshots on failure, and writes the HTML report to the git-ignored `playwright-report/`.
+- Set `E2E_DEBUG=1` to forward API/web/target child-process logs to stdout. Ports 4173, 5055 and 5099 must be free; `reuseExistingServer` is disabled so every run starts from a fresh database and fresh build. When Playwright ends it terminates the stack process tree; the E2E stack was confirmed to leave all three ports free and no `mongod` running.
+
+What the journey spec (`e2e/cloudpulse.spec.ts`) verifies against the real compiled app:
+
+1. Signed-out `/` redirects to `/login`; invalid credentials show a safe error and stay on `/login`.
+2. Register a unique user → lands on the empty Overview (`No services monitored yet`).
+3. Add a service (`http://127.0.0.1:5099/health`) through the dialog → open it from the Services table link.
+4. `Check now` against the healthy target → `Operational` badge, success toast, no active incident.
+5. Switch target to `fail`, `Check now` → `Down` badge, error toast, active-incident banner.
+6. Incidents page → acknowledge (badge updates, Acknowledge disappears), then Resolve with confirmation dialog → toast + `Resolved`.
+7. Recover target → `Check now` → `Operational`, incident banner cleared (automatic resolution). Fail again → new incident opens; recover → second incident auto-resolves. Incidents page shows two resolved incidents; filtering to `Open` shows the filtered empty state and `All` restores both.
+8. History page shows recorded checks (`Up` and `Down` rows, pagination summary, service link).
+9. Analytics page shows the per-service breakdown row containing a real availability percentage.
+10. Alert settings shows `Not configured` / `Provider: none`; `Send test email` produces the skipped toast and a `Skipped` + `Test` row in the delivery log for the user's email.
+11. Sign out via the account menu → `/login`; visiting `/services` while signed out redirects to `/login`; signing back in returns to `/services`; the service link is still there.
+12. Reload persists the session; clearing only `cp_access` and reloading transparently refreshes the session and still shows Services.
+13. Unknown authenticated route renders the 404 page and `Back to workspace` returns to Overview.
+14. Second test: unauthenticated visits to `/incidents`, `/analytics`, `/settings/alerts`, `/services` all redirect to `/login`.
+
+### Bugs caught while building the E2E stack (and fixed)
+
+| Issue found by E2E | Fix | Regression cover |
+| --- | --- | --- |
+| After sign-out the URL went to `/login` and then bounced back to `/`, leaving the shell rendered from stale auth state because `queryClient.clear()` detached the mounted `['auth','me']` observer before `setQueryData(..., null)` | `AuthProvider` now prunes non-auth queries and calls `setQueryData(AUTH_QUERY_KEY, user)` on the live query (`applySession`) | `auth-context.test.tsx`; E2E sign-out + protected redirect |
+| Signing in after a redirect from a protected route landed on `/` because `GuestOnly` redirected any authenticated user to `/` before the login page's `navigate(from)` took effect | `GuestOnly` and `LoginPage` both use `resolvePostAuthPath(location.state)` (in-app paths only) | `route-guards.test.tsx`; E2E sign-in returns to `/services` |
+| Services table listed services without a link to their detail page | Service name in `ServicesPage` is now a `Link` to `/services/:id` | E2E opens detail from the table |
+
+## 6. Not covered by automated tests
+
+- Real public endpoints on the internet (SSRF-safe probing is exercised against loopback + nock/mocked DNS in unit tests).
+- Live SMTP delivery with real credentials; only the honest `skipped` path runs against the real sender and `sent`/`failed` paths are verified with the injected fake transport seam.
+- MongoDB Atlas in automated suites; the Atlas connection was verified separately with a `ping` in Stage 00, and root `.env` values are never read by tests or E2E.
+- Browsers other than Chromium (no Firefox/WebKit projects yet) and mobile viewport E2E (responsive layout is covered only by static CSS/component tests and manual inspection so far).
+- Load, soak and multi-instance scheduler behaviour.
+
+## 7. Latest verified run (2026-12-18)
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | ✅ server + client |
+| `npm run lint` | ✅ 0 problems |
+| `npm run test:server` | ✅ 15 files, 178 tests |
+| `npm run test:client` | ✅ 16 files, 75 tests |
+| `npm run build` | ✅ server `tsc` + client Vite build |
+| `npm run test:e2e` | ✅ 2 tests passed (Chromium) |
+| `npm audit` (full and `--omit=dev`) | ✅ 0 vulnerabilities |

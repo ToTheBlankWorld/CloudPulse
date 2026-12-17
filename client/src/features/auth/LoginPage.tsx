@@ -5,6 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { LoaderCircle, LogIn } from 'lucide-react';
 import { AuthLayout } from '@/features/auth/AuthLayout';
+import { resolvePostAuthPath } from '@/app/route-guards';
 import { PasswordInput } from '@/features/auth/PasswordInput';
 import { useAuth } from '@/features/auth/auth-context';
 import { FieldError, FormError } from '@/components/shared/form-status';
@@ -26,7 +27,7 @@ export default function LoginPage() {
   const location = useLocation();
   const [formError, setFormError] = useState<string | null>(null);
 
-  const redirectTo = (location.state as { from?: string } | null)?.from ?? '/';
+  const redirectTo = resolvePostAuthPath(location.state);
 
   const {
     register,

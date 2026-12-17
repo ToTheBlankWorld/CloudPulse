@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
@@ -419,7 +420,12 @@ export default function ServicesPage() {
                             <Server className="size-3.5" />
                           </span>
                           <div className="min-w-0">
-                            <p className="truncate text-[13px] font-medium text-foreground">{service.name}</p>
+                            <Link
+                              to={`/services/${service.id}`}
+                              className="block truncate rounded text-[13px] font-medium text-foreground transition-colors hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                            >
+                              {service.name}
+                            </Link>
                             <p
                               className="truncate font-mono text-[11px] text-muted-foreground"
                               title={service.url}
