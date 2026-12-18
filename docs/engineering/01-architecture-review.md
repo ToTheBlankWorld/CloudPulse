@@ -61,7 +61,7 @@ Browser ─► Vercel static SPA (client/vercel.json)
 
 - Server state is owned by TanStack Query; pages use query keys and invalidation rather than a client-side store. Mutations invalidate `services`, `analytics`, `overview` (and `service` where relevant) in `ServicesPage`.
 - The SPA never drives monitoring: there is no client timer that causes probes; "Check now" calls an explicit API endpoint, otherwise polling/refetch and background scheduling in the API are the sources of updates.
-- `client/vercel.json` builds `/api/:path*` to `https://cloudpulse-api.onrender.com/api/:path*` (documented placeholder hostname) so browser requests stay first-party on the Vercel origin; preview origins would need to be added to `CLIENT_ORIGIN` on the API.
+- `client/vercel.json` (removed in Stage 14B; historical Stage 12 observation) built `/api/:path*` to the old Render API hostname (placeholder hostname redacted) so browser requests stayed first-party on the Vercel origin; preview origins would need to be added to `CLIENT_ORIGIN` on the API.
 
 ## 5. Backend architecture
 

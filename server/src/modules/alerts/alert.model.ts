@@ -42,6 +42,8 @@ const alertSchema = new Schema(
     deliveredAt: { type: Date, default: null },
     /** Worker lease for queued alerts; expired leases are reclaimed safely. */
     lockedUntil: { type: Date, default: null },
+    /** Token identifying the worker that currently owns the lease. */
+    lockId: { type: String, default: null },
 
     /**
      * Set for incident alerts (`<incidentId>:<type>`) and null for test alerts.

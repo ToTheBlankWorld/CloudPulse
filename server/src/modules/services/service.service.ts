@@ -153,12 +153,18 @@ export async function updateService(
       service.lastError = null;
       service.lastErrorType = null;
       service.nextCheckAt = now;
+      service.checkLeaseId = null;
+      service.checkLeaseUntil = null;
     } else {
       service.status = 'paused';
       service.nextCheckAt = null;
+      service.checkLeaseId = null;
+      service.checkLeaseUntil = null;
     }
   } else if (!service.monitoringEnabled) {
     service.nextCheckAt = null;
+    service.checkLeaseId = null;
+    service.checkLeaseUntil = null;
   } else if (scheduleSoon) {
     service.nextCheckAt = now;
   }

@@ -78,6 +78,12 @@ export function formatBucketLabel(iso: string, granularity: 'hour' | 'day'): str
   return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
+export const HOSTED_SCHEDULE_NOTICE =
+  'Hosted Vercel Hobby schedules run at most every 15 minutes with up to 15 minutes of jitter, so checks are best-effort about every 15–30 minutes. Shorter configured intervals are honored only by a local server process.';
+
+export const HOSTED_ALERT_OUTBOX_NOTICE =
+  'On the hosted Vercel Hobby deployment, queued alert emails are sent by a scheduled outbox worker and may be delayed by up to about 45 minutes.';
+
 export function formatInterval(seconds: number): string {
   if (seconds < 60) return `Every ${seconds}s`;
   if (seconds < 3600) return `Every ${seconds / 60}m`;

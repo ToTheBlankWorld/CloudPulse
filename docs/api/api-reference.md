@@ -1,6 +1,6 @@
 # CloudPulse — API Reference
 
-> Last verified against the source in Stage 11 (2026-12-18). Every route, validator, status code and response shape below was read from `server/src` — this is a reference to what the code actually does, not an aspirational spec.
+> Last verified against the source in Stage 14B (2026-12-18; includes Vercel serverless schedule metadata and `verify:vercel-local`). Every route, validator, status code and response shape below was read from `server/src` - this is a reference to what the code actually does, not an aspirational spec.
 
 ## 1. Conventions
 
@@ -77,11 +77,25 @@ Returns `200` when MongoDB is connected, `503` otherwise:
   "environment": "production",
   "database": "connected",
   "uptimeSeconds": 42,
+  "schedules": {
+    "monitoring": {
+      "cron": "*/15 * * * *",
+      "jitterMinutes": 15,
+      "mode": "scheduled-tick",
+      "summary": "Hosted Vercel Hobby schedules run at most every 15 minutes with a 15-minute jitter window: checks are best-effort about every 15–30 minutes, so shorter configured intervals are not honored in the hosted deployment."
+    },
+    "alertOutbox": {
+      "cron": "*/30 * * * *",
+      "jitterMinutes": 15,
+      "mode": "scheduled-tick",
+      "summary": "Queued alert emails are delivered by the private scheduled outbox function; on Vercel Hobby, schedule timing and jitter can add up to about 45 minutes of delay."
+    }
+  },
   "timestamp": "2026-12-18T02:20:33.000Z"
 }
 ```
 
-`status` is `"ok"` with `database: "connected"`, or `"degraded"` with a non-connected database state.
+`status` is `"ok"` with `database: "connected"`, or `"degraded"` with a non-connected database state (`503`). `schedules` reflects `MONITOR_SCHEDULE_CRON` / `MONITOR_SCHEDULE_JITTER_MINUTES` / `ALERT_OUTBOX_SCHEDULE_CRON` / `ALERT_OUTBOX_SCHEDULE_JITTER_MINUTES` and must match `vercel.json` when schedules change. On the Vercel-only serverless architecture, non-health routes return `503 DATABASE_UNAVAILABLE` when the cached MongoDB connection cannot be established; `/api/health` stays reachable and honest about the failure.
 
 ## 2. Authentication, sessions and CSRF
 
@@ -105,7 +119,7 @@ The browser never stores tokens in JavaScript-accessible storage. Sessions are c
 
 1. `helmet` → 2. `cors` allowlist → 3. `express.json` (100 KB) → 4. `cookieParser` → 5. `pino-http` (skipped in tests) → 6. `/api` health router → 7. `/api/v1`: `ensureCsrfCookie` → `apiRateLimiter` → `csrfProtection` → versioned routers → 8. `notFoundHandler` → 9. `errorHandler`.
 
-`app.set('trust proxy', TRUST_PROXY_HOPS)` uses `1` in production by default and `0` elsewhere; set `TRUST_PROXY_HOPS=2` when both a Vercel rewrite and Render's proxy sit in front of Express.
+`app.set('trust proxy', TRUST_PROXY_HOPS)` uses `1` in production by default and `0` elsewhere. On the Vercel-only architecture the request path is Browser → Vercel edge/function proxy → Express, so one hop is correct; only raise `TRUST_PROXY_HOPS` if another proxy is knowingly added in front (over-setting lets clients spoof `X-Forwarded-For` and evade IP-based rate limits).
 
 ## 3. Rate limits
 
@@ -438,10 +452,12 @@ Applied synchronously when a service is created or its URL is updated (and again
 
 ### Scheduling and incidents
 
-- The background scheduler scans every `MONITOR_TICK_MS` (default 5000 ms), atomically claims due enabled services in `nextCheckAt` order, advances their `nextCheckAt` by `intervalSec`, and runs probes with bounded concurrency `MONITOR_CONCURRENCY` (default 5). Disable with `MONITOR_ENABLED=false`.
+- **Local Node development** (`server.ts`): the in-process scheduler scans every `MONITOR_TICK_MS` (default 5000 ms), atomically claims due enabled services in `nextCheckAt` order, advances their `nextCheckAt` by `intervalSec`, and runs probes with bounded concurrency `MONITOR_CONCURRENCY` (default 5). Disable with `MONITOR_ENABLED=false`.
+- **Vercel serverless** does not rely on a permanent Express process or `setInterval`: the API function starts no timers. The private scheduled function `api/monitor.mjs` (`cloudpulse-monitor`, `*/15 * * * *` UTC, 15 min jitter on Hobby → best-effort about every 15–30 minutes) runs the reusable bounded monitoring tick. Each tick claims due services with atomic `checkLeaseId`/`checkLeaseUntil` leases, recovers expired leases, fences stale workers before completion writes, caps services (`MONITOR_MAX_SERVICES_PER_TICK`, default 50) and concurrency, and defers work that cannot finish inside `MONITOR_TICK_BUDGET_MS` (default 240000 ms, with completion reserve). Shorter configured service intervals are not honored in the hosted Hobby deployment.
 - A `down` check opens an `open` incident if none is active (or increments `failureCount` and updates `lastError`/`lastFailedAt` on the existing active incident — this is why repeated failures do not spam emails).
 - An `up` or `degraded` check auto-resolves the active incident with `resolvedBy: null` and computed `durationSec`.
-- Exact duplicate checks are prevented for concurrent scheduled/manual probes via an in-process in-flight map, in addition to the partial unique incident index.
+- Exact duplicate checks are prevented for concurrent scheduled/manual probes via an in-process in-flight map (local Node) and atomic leases + execution-id ledger (Vercel), in addition to the partial unique incident index.
+- Scheduled CloudEvents are validated by `@vercel/schedules` (invalid/non-schedule requests get `400`); each `(schedule, executionId)` is recorded once in the `schedulerun` ledger (7-day TTL) so duplicate or concurrent duplicate dispatches do not re-run work. Failed runs are recorded with `status: "failed"` and an `errorCode`.
 
 ## 11. Alert endpoints
 
@@ -463,7 +479,7 @@ Alert delivery is best-effort and never breaks a check or incident update. Legac
 - Per-request timeout: 8 s. Maximum 3 attempts with exponential backoff starting at 500 ms and capped at 4 s (a short `Retry-After` is honoured up to that cap).
 - Retried: network errors, timeouts, HTTP 5xx and short-lived HTTP 429 throughput limits. Not retried: HTTP 400/401/403/404/409/422, invalid responses, or 429 send-limit/quota responses and long `Retry-After` values (> 60 s), which are classified `SEND_LIMIT_REACHED`.
 - Deterministic idempotency key `cloudpulse-alert-<alertId>` is sent as `Idempotency-Key`, so retries or stale-lease reclamation for the same alert cannot create a duplicate email.
-- Outbox: `queued` alerts are claimed atomically with a 60 s `lockedUntil` lease. Queued alerts resume on API startup; a 30 s sweeper reclaims alerts with expired leases. In-process dedupe prevents concurrent workers processing the same alert. Shutdown stops the sweeper and drains in-flight deliveries for up to 5 s; anything unfinished remains `queued` with an expired/reclaimable lease.
+- Outbox: `queued` alerts are claimed atomically with a 60 s `lockedUntil` lease and a `lockId` fence. Locally (`server.ts`) queued alerts resume on API startup and a 30 s sweeper reclaims alerts with expired leases; shutdown stops the sweeper and drains in-flight deliveries for up to 5 s. On Vercel, the private scheduled function `api/alert-outbox.mjs` (`cloudpulse-alert-outbox`, `*/30 * * * *` UTC, 15 min jitter on Hobby → up to about **45 minutes** delay) drains the outbox in bounded, lease-fenced batches (`ALERT_OUTBOX_CONCURRENCY`, `ALERT_OUTBOX_MAX_ALERTS_PER_TICK`, `ALERT_OUTBOX_TICK_BUDGET_MS`). In-process dedupe and `lockId` fencing prevent concurrent/stale workers processing the same alert; stale senders cannot overwrite a reclaimed lease.
 - Error codes: `INVALID_RECIPIENT`, `INVALID_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `MESSAGE_REJECTED`, `INBOX_NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `SEND_LIMIT_REACHED`, `PROVIDER_UNAVAILABLE`, `TIMEOUT`, `NETWORK_ERROR`, `INVALID_RESPONSE`, `UNKNOWN`.
 - Emails contain both branded HTML and plain text with service name, incident context, current status, severity, failure reason/duration where applicable, HTTP status and response time when recorded on the service, event timestamp and dashboard/incidents links. Missing metrics are omitted, never fabricated; HTML fields are escaped.
 
@@ -495,11 +511,17 @@ Describes whether the server can actually send email right now.
     "provider": "none",
     "alertsEnabled": true,
     "skipReason": "AgentMail is not configured on the server (AGENTMAIL_API_KEY is missing), so the alert was recorded as skipped instead of sent."
+  },
+  "outboxSchedule": {
+    "cron": "*/30 * * * *",
+    "jitterMinutes": 15,
+    "mode": "scheduled-tick",
+    "summary": "Queued alert emails are delivered by the private scheduled outbox function; on Vercel Hobby, schedule timing and jitter can add up to about 45 minutes of delay."
   }
 }
 ```
 
-`provider` is `"agentmail"` only when `ALERT_EMAIL_ENABLED=true`, `AGENTMAIL_API_KEY` is present and well-formed, and `AGENTMAIL_INBOX_ID` is set; otherwise `"none"` with a non-null `skipReason`.
+`provider` is `"agentmail"` only when `ALERT_EMAIL_ENABLED=true`, `AGENTMAIL_API_KEY` is present and well-formed, and `AGENTMAIL_INBOX_ID` is set; otherwise `"none"` with a non-null `skipReason`. `outboxSchedule` is the same metadata surfaced under `schedules.alertOutbox` in `/api/health` and rendered as a hosted-schedule notice in the UI.
 
 ### `POST /alerts/test`
 
@@ -621,6 +643,8 @@ The stored `providerThreadId` and rendered email bodies are internal and not exp
 ### `AlertDeliveryStatus`
 
 `{ configured: boolean, provider: "agentmail" | "none", alertsEnabled: boolean, skipReason: string | null }`
+
+`GET /alerts/status` returns `{ delivery: AlertDeliveryStatus, outboxSchedule: ScheduleInfo }` where `ScheduleInfo` is `{ cron, jitterMinutes, mode, summary }`.
 
 ### `CheckStatsDto`
 

@@ -14,7 +14,7 @@
 | GitHub CLI | Authenticated as `ToTheBlankWorld` (HTTPS) |
 | Code0 extension | `frigga.code0` v2.3.4 installed in VS Code |
 | MongoDB Atlas | Connection verified with a real `ping` against database `cloudpulse`; cluster `cluster0.gjftomx.mongodb.net` reachable |
-| Deployment credentials | No Vercel / Render / SMTP credentials present in the environment at audit time |
+| Deployment credentials | No Vercel / SMTP credentials present in the environment at audit time |
 
 ## 2. Environment configuration
 
@@ -26,7 +26,7 @@
 
 ### Atlas network access note
 
-The user's Atlas cluster is configured with `0.0.0.0/0` network access for development. This allows connections from any IP and is **not recommended for production**. Recommended production posture: restrict Atlas access to the backend host's static egress IPs (Render offers static outbound IPs on paid instances) or use PrivateLink. Reviewers never connect to MongoDB directly; the React client only talks to the CloudPulse API.
+The user's Atlas cluster is configured with `0.0.0.0/0` network access for development. This allows connections from any IP and is **not recommended for production**. Recommended production posture: restrict Atlas access to the backend host's static egress IPs or use PrivateLink. Note that Vercel Hobby does not provide fixed egress IPs; static egress allowlisting requires a plan/feature that provides it (or PrivateLink). Reviewers never connect to MongoDB directly; the React client only talks to the CloudPulse API.
 
 ## 3. Target architecture — modular monolith (MERN)
 
@@ -74,12 +74,12 @@ Cross-cutting concerns (`config/env.ts`, `config/logger.ts`, `middleware/*`, `da
 3. **Cookie-based JWT auth** (`HttpOnly`, `SameSite`, `Secure` in production) with a double-submit CSRF token header, short-lived access tokens (15 min) and rotating refresh tokens (7 days) invalidated through `tokenVersion`.
 4. **No fabricated data** — every metric is computed by MongoDB aggregation over persisted check results; empty states are displayed when no data exists.
 5. **Real-time-ish UX** via TanStack Query polling (10–15 s); no WebSocket infrastructure needed at this scale.
-6. **Deployment**: static SPA (Vercel or equivalent) + single Node backend host + existing Atlas cluster. Host choice must account for the background worker (free instances that sleep are documented as a limitation / not recommended without a paid always-on instance).
+6. **Deployment (initial Stage 00 note; superseded by Stage 14B):** static SPA (Vercel) + single Node backend host + existing Atlas cluster. Host choice must account for the background worker (free instances that sleep pause in-process monitoring). Stage 14B replaced this split with a **Vercel-only serverless architecture**: static SPA + Express API via a Vercel Function (`api/index.mjs`) + private Vercel Schedules `schedule/v1beta` functions for monitoring (`api/monitor.mjs`) and the alert outbox (`api/alert-outbox.mjs`) with bounded leased ticks, execution-id idempotency and a cached MongoDB connection — no permanent Express process or `setInterval` in production, and no Render configuration. See `docs/deployment/deployment-guide.md`.
 
 ### External dependencies & deployment requirements
 
 - MongoDB Atlas cluster (existing) with `cloudpulse` database.
-- Node.js runtime ≥ 22 on the backend host.
-- HTTPS termination by the hosting provider (required for `Secure` cookies).
-- Optional SMTP provider for email alerts (feature degrades honestly to `skipped` without it).
-- Deployment credentials (Vercel token / Render API key or equivalent) are not available in this environment; configs and instructions will be prepared in Stage 10.
+- Node.js runtime ≥ 22 on the build/local host (Vercel Functions run on the project's configured Node 22+ runtime).
+- HTTPS termination by the hosting provider (required for `Secure` cookies); on Vercel the SPA and `/api/*` share one origin, so cookies stay first-party.
+- Optional AgentMail API key for email alerts (feature degrades honestly to `skipped` without it).
+- Vercel account/team with Schedules enabled (beta) for the private scheduled functions; manual project creation by the user is required before any linking/deployment.

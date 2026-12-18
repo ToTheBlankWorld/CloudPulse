@@ -1,6 +1,6 @@
 import { Types, type QueryFilter } from 'mongoose';
 import { AppError } from '../../middleware/errorHandler.js';
-import { ServiceModel, toServiceDto, type ServiceDto } from '../services/service.model.js';
+import { ServiceModel, toServiceDto, type Service, type ServiceDocument, type ServiceDto } from '../services/service.model.js';
 import { recordFailureForService, resolveActiveIncidentForService } from '../incidents/incident.service.js';
 import { IncidentModel, toIncidentDto, type IncidentDocument, type IncidentDto } from '../incidents/incident.model.js';
 import { notifyIncidentDown, notifyIncidentRecovered } from '../alerts/alerts.service.js';
@@ -32,7 +32,19 @@ function nextStatusFromOutcome(outcome: CheckOutcome): 'operational' | 'degraded
   return 'down';
 }
 
-async function executeCheck(serviceId: string, trigger: CheckTrigger): Promise<CheckRunResult | null> {
+function leaseMatches(service: { checkLeaseId?: string | null; checkLeaseUntil?: Date | null }, leaseId: string, at: Date): boolean {
+  return (
+    service.checkLeaseId === leaseId &&
+    service.checkLeaseUntil instanceof Date &&
+    service.checkLeaseUntil.getTime() > at.getTime()
+  );
+}
+
+async function executeCheck(
+  serviceId: string,
+  trigger: CheckTrigger,
+  leaseId?: string,
+): Promise<CheckRunResult | null> {
   const service = await ServiceModel.findById(serviceId);
   if (!service) {
     if (trigger === 'manual') throw new AppError(404, 'Service not found', 'SERVICE_NOT_FOUND');
@@ -48,12 +60,28 @@ async function executeCheck(serviceId: string, trigger: CheckTrigger): Promise<C
     }
     return null;
   }
+  // Scheduled checks must still own a live lease before starting an outbound probe.
+  if (leaseId && !leaseMatches(service, leaseId, new Date())) {
+    return null;
+  }
 
   const outcome = await checkUrl(service.url, {
     timeoutMs: service.timeoutMs,
     slowThresholdMs: service.slowThresholdMs,
   });
   const finishedAt = new Date();
+
+  // Reload the service because it may have been edited, paused, deleted or reclaimed while the probe ran.
+  const fresh = await ServiceModel.findById(serviceId);
+  if (!fresh) {
+    if (trigger === 'manual') throw new AppError(404, 'Service not found', 'SERVICE_NOT_FOUND');
+    return null;
+  }
+  // If another worker reclaimed the expired lease while this probe ran, discard this stale result
+  // before writing a check, incident or notification.
+  if (leaseId && !leaseMatches(fresh, leaseId, finishedAt)) {
+    return null;
+  }
 
   const checkDoc = await CheckResultModel.create({
     service: service._id,
@@ -67,89 +95,140 @@ async function executeCheck(serviceId: string, trigger: CheckTrigger): Promise<C
     trigger,
   });
 
-  // Reload the service because it may have been edited, paused or deleted while the probe ran.
-  const fresh = await ServiceModel.findById(serviceId);
-  if (!fresh) {
-    await checkDoc.deleteOne();
-    if (trigger === 'manual') throw new AppError(404, 'Service not found', 'SERVICE_NOT_FOUND');
-    return null;
-  }
-
   const previousStatus = fresh.status;
   const stillEnabled = fresh.monitoringEnabled;
   const outcomeStatus = nextStatusFromOutcome(outcome);
+  const nextStatus = stillEnabled ? outcomeStatus : 'paused';
+  const consecutiveFailures =
+    outcome.status === 'down' ? (fresh.consecutiveFailures ?? 0) + 1 : 0;
+  const consecutiveSuccesses =
+    outcome.status === 'down' ? 0 : (fresh.consecutiveSuccesses ?? 0) + 1;
+  const nextCheckAt = stillEnabled
+    ? new Date(finishedAt.getTime() + fresh.intervalSec * 1000)
+    : null;
 
+  let saved: ServiceDocument;
   let incidentOpened: IncidentDto | null = null;
   let incidentResolved: IncidentDto | null = null;
   let openedIncidentDoc: IncidentDocument | null = null;
   let resolvedIncidentDoc: IncidentDocument | null = null;
 
-  if (stillEnabled) {
-    if (outcome.status === 'down') {
-      const { incident, opened } = await recordFailureForService({
-        serviceId,
-        ownerId: String(fresh.owner),
-        failedAt: finishedAt,
-        error: outcome.error ?? 'Service is unreachable',
-        errorType: outcome.errorType,
-      });
-      fresh.activeIncident = incident._id;
-      if (opened) {
-        incidentOpened = toIncidentDto(incident, fresh.name);
-        openedIncidentDoc = incident;
-      }
-    } else {
-      const resolved = await resolveActiveIncidentForService(serviceId, finishedAt);
-      fresh.activeIncident = null;
-      if (resolved) {
-        incidentResolved = toIncidentDto(resolved, fresh.name);
-        resolvedIncidentDoc = resolved;
+  if (leaseId) {
+    // Scheduled completion is fenced by lease ownership and writes only check-derived fields,
+    // preserving concurrent metadata edits (e.g. rename). Finalize the service and release the
+    // lease BEFORE any incident side effects so a stale worker cannot leave incident writes behind.
+    const updated = await ServiceModel.findOneAndUpdate(
+      {
+        _id: serviceId,
+        checkLeaseId: leaseId,
+        checkLeaseUntil: { $gt: new Date() },
+      } as QueryFilter<Service>,
+      {
+        $set: {
+          status: nextStatus,
+          lastCheckAt: finishedAt,
+          lastStatusCode: outcome.statusCode,
+          lastResponseTimeMs: outcome.responseTimeMs,
+          lastError: outcome.error,
+          lastErrorType: outcome.errorType,
+          consecutiveFailures,
+          consecutiveSuccesses,
+          nextCheckAt,
+          checkLeaseId: null,
+          checkLeaseUntil: null,
+          ...(nextStatus !== previousStatus ? { lastStatusChangeAt: finishedAt } : {}),
+        },
+      },
+      { returnDocument: 'after' },
+    );
+    if (!updated) {
+      await checkDoc.deleteOne();
+      return null;
+    }
+    saved = updated;
+
+    if (stillEnabled) {
+      if (outcome.status === 'down') {
+        const { incident, opened } = await recordFailureForService({
+          serviceId,
+          ownerId: String(fresh.owner),
+          failedAt: finishedAt,
+          error: outcome.error ?? 'Service is unreachable',
+          errorType: outcome.errorType,
+        });
+        await ServiceModel.updateOne({ _id: serviceId }, { $set: { activeIncident: incident._id } });
+        saved.activeIncident = incident._id;
+        if (opened) {
+          incidentOpened = toIncidentDto(incident, saved.name);
+          openedIncidentDoc = incident;
+        }
+      } else {
+        const resolved = await resolveActiveIncidentForService(serviceId, finishedAt);
+        await ServiceModel.updateOne({ _id: serviceId }, { $set: { activeIncident: null } });
+        saved.activeIncident = null;
+        if (resolved) {
+          incidentResolved = toIncidentDto(resolved, saved.name);
+          resolvedIncidentDoc = resolved;
+        }
       }
     }
-    fresh.status = outcomeStatus;
   } else {
-    // Paused while the probe was in flight: keep the recorded result, stay paused.
-    fresh.status = 'paused';
+    // Manual checks are not lease-fenced. save() only writes modified paths, so concurrent
+    // metadata edits (e.g. rename) are preserved.
+    if (stillEnabled) {
+      if (outcome.status === 'down') {
+        const { incident, opened } = await recordFailureForService({
+          serviceId,
+          ownerId: String(fresh.owner),
+          failedAt: finishedAt,
+          error: outcome.error ?? 'Service is unreachable',
+          errorType: outcome.errorType,
+        });
+        fresh.activeIncident = incident._id;
+        if (opened) {
+          incidentOpened = toIncidentDto(incident, fresh.name);
+          openedIncidentDoc = incident;
+        }
+      } else {
+        const resolved = await resolveActiveIncidentForService(serviceId, finishedAt);
+        fresh.activeIncident = null;
+        if (resolved) {
+          incidentResolved = toIncidentDto(resolved, fresh.name);
+          resolvedIncidentDoc = resolved;
+        }
+      }
+      fresh.status = outcomeStatus;
+    } else {
+      // Paused while the probe was in flight: keep the recorded result, stay paused.
+      fresh.status = 'paused';
+    }
+
+    fresh.lastCheckAt = finishedAt;
+    fresh.lastStatusCode = outcome.statusCode;
+    fresh.lastResponseTimeMs = outcome.responseTimeMs;
+    fresh.lastError = outcome.error;
+    fresh.lastErrorType = outcome.errorType;
+    fresh.consecutiveFailures = consecutiveFailures;
+    fresh.consecutiveSuccesses = consecutiveSuccesses;
+    if (fresh.status !== previousStatus) fresh.lastStatusChangeAt = finishedAt;
+    fresh.nextCheckAt = nextCheckAt;
+    await fresh.save();
+    saved = fresh;
   }
-
-  fresh.lastCheckAt = finishedAt;
-  fresh.lastStatusCode = outcome.statusCode;
-  fresh.lastResponseTimeMs = outcome.responseTimeMs;
-  fresh.lastError = outcome.error;
-  fresh.lastErrorType = outcome.errorType;
-
-  if (outcome.status === 'down') {
-    fresh.consecutiveFailures = (fresh.consecutiveFailures ?? 0) + 1;
-    fresh.consecutiveSuccesses = 0;
-  } else {
-    fresh.consecutiveSuccesses = (fresh.consecutiveSuccesses ?? 0) + 1;
-    fresh.consecutiveFailures = 0;
-  }
-
-  if (fresh.status !== previousStatus) {
-    fresh.lastStatusChangeAt = finishedAt;
-  }
-
-  fresh.nextCheckAt = stillEnabled
-    ? new Date(finishedAt.getTime() + fresh.intervalSec * 1000)
-    : null;
-
-  // save() only writes modified paths, so concurrent metadata edits (e.g. rename) are preserved.
-  await fresh.save();
 
   // Alert delivery is best-effort and recorded with its real outcome; failures here never
   // propagate into check processing. Down alerts fire only when a new incident opens and
   // recovery alerts only when checks resolve an incident automatically.
   if (openedIncidentDoc) {
-    await notifyIncidentDown(openedIncidentDoc, fresh.name);
+    await notifyIncidentDown(openedIncidentDoc, saved.name);
   }
   if (resolvedIncidentDoc) {
-    await notifyIncidentRecovered(resolvedIncidentDoc, fresh.name);
+    await notifyIncidentRecovered(resolvedIncidentDoc, saved.name);
   }
 
   return {
-    service: toServiceDto(fresh),
-    check: toCheckResultDto(checkDoc, fresh.name),
+    service: toServiceDto(saved),
+    check: toCheckResultDto(checkDoc, saved.name),
     incidentOpened,
     incidentResolved,
   };
@@ -159,14 +238,21 @@ async function executeCheck(serviceId: string, trigger: CheckTrigger): Promise<C
  * Runs a check for a service with in-process deduplication: if a check for the same service is
  * already running, the caller receives that same promise instead of starting a parallel probe.
  */
-export function runServiceCheck(serviceId: string, trigger: CheckTrigger): Promise<CheckRunResult | null> {
-  const existing = inFlightChecks.get(serviceId);
+export function runServiceCheck(
+  serviceId: string,
+  trigger: CheckTrigger,
+  leaseId?: string,
+): Promise<CheckRunResult | null> {
+  // Scheduled checks are fenced by their lease id so a reclaimed lease can run a fresh probe
+  // while the stale probe's result is discarded. Manual checks dedupe with each other.
+  const key = leaseId ? `lease:${leaseId}:${serviceId}` : `${trigger}:${serviceId}`;
+  const existing = inFlightChecks.get(key);
   if (existing) return existing;
 
-  const run = executeCheck(serviceId, trigger).finally(() => {
-    inFlightChecks.delete(serviceId);
+  const run = executeCheck(serviceId, trigger, leaseId).finally(() => {
+    inFlightChecks.delete(key);
   });
-  inFlightChecks.set(serviceId, run);
+  inFlightChecks.set(key, run);
   return run;
 }
 
@@ -177,9 +263,12 @@ export async function runManualCheck(serviceId: string): Promise<CheckRunResult>
   return result;
 }
 
-/** Scheduler entry point: silently skips services that vanished or were paused after being claimed. */
-export function runScheduledCheck(serviceId: string): Promise<CheckRunResult | null> {
-  return runServiceCheck(serviceId, 'scheduled');
+/** Scheduler entry point: silently skips services that vanished, were paused or lost their lease. */
+export function runScheduledCheck(
+  serviceId: string,
+  leaseId?: string,
+): Promise<CheckRunResult | null> {
+  return runServiceCheck(serviceId, 'scheduled', leaseId);
 }
 
 export interface CheckListScope {

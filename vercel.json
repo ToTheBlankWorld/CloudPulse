@@ -1,0 +1,56 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build -w server && npm run build -w client",
+  "outputDirectory": "client/dist",
+  "functions": {
+    "api/index.mjs": {
+      "maxDuration": 30,
+      "includeFiles": "{server/dist/**,server/package.json}"
+    },
+    "api/monitor.mjs": {
+      "maxDuration": 300,
+      "includeFiles": "{server/dist/**,server/package.json}",
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    },
+    "api/alert-outbox.mjs": {
+      "maxDuration": 300,
+      "includeFiles": "{server/dist/**,server/package.json}",
+      "experimentalTriggers": [{ "type": "schedule/v1beta" }]
+    }
+  },
+  "schedules": {
+    "cloudpulse-monitor": {
+      "schedule": "*/15 * * * *",
+      "timezone": "UTC",
+      "jitter": 15,
+      "function": "api/monitor"
+    },
+    "cloudpulse-alert-outbox": {
+      "schedule": "*/30 * * * *",
+      "timezone": "UTC",
+      "jitter": 15,
+      "function": "api/alert-outbox"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/index?__path=$1"
+    },
+    {
+      "source": "/((?!api/).*)",
+      "destination": "/index.html"
+    }
+  ],
+  "headers": [
+    {
+      "source": "/((?!api/).*)",
+      "headers": [
+        { "key": "X-Content-Type-Options", "value": "nosniff" },
+        { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" },
+        { "key": "X-Frame-Options", "value": "DENY" }
+      ]
+    }
+  ]
+}

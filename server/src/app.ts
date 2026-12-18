@@ -1,4 +1,4 @@
-import express, { type Express } from 'express';
+import express, { type Express, type RequestHandler } from 'express';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
@@ -11,13 +11,18 @@ import { apiRateLimiter } from './middleware/rateLimit.js';
 import { healthRouter } from './modules/health/health.routes.js';
 import { apiV1Router } from './routes/index.js';
 
-export function createApp(): Express {
+export interface CreateAppOptions {
+  /** Extra middleware mounted after security/parsing middleware and before API routes. */
+  preRouteMiddleware?: RequestHandler[];
+}
+
+export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
 
   app.disable('x-powered-by');
   // Trust reverse-proxy hops so rate limiting and secure cookies see the real client IP.
-  // Defaults: 1 in production (Render's proxy), disabled elsewhere. Override with TRUST_PROXY_HOPS
-  // (e.g. 2 when a Vercel rewrite proxy sits in front of Render).
+  // Defaults to 1 in production (single Vercel function proxy hop), disabled elsewhere.
+  // Override with TRUST_PROXY_HOPS only when another proxy sits in front of the function.
   app.set('trust proxy', env.trustProxyHops > 0 ? env.trustProxyHops : false);
 
   app.use(
@@ -60,6 +65,10 @@ export function createApp(): Express {
         },
       }),
     );
+  }
+
+  if (options.preRouteMiddleware?.length) {
+    app.use(...options.preRouteMiddleware);
   }
 
   // Public health endpoints (outside versioned API surface for probes).

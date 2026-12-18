@@ -63,6 +63,7 @@ import {
   formatPercent,
   formatRelativeTime,
   formatResponseTime,
+  HOSTED_SCHEDULE_NOTICE,
 } from '@/lib/format';
 import { getErrorMessage } from '@/lib/errors';
 import { cn } from '@/lib/utils';
@@ -572,6 +573,9 @@ export default function ServiceDetailPage() {
                 {formatDateTime(service.createdAt)}
               </ConfigRow>
             </dl>
+            <p className="mt-4 rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+              {HOSTED_SCHEDULE_NOTICE}
+            </p>
           </CardContent>
         </Card>
 

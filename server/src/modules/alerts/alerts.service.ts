@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Types, type QueryFilter } from 'mongoose';
 import { env } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
@@ -411,8 +412,27 @@ async function enqueueAlert(
 /** In-process worker promises keyed by alert id, used for dedupe and graceful drain. */
 const inFlightAlerts = new Map<string, Promise<void>>();
 
-async function processAlertById(alertId: string): Promise<void> {
+/**
+ * Worst-case wall-clock budget for one AgentMail send: 3 attempts at the 8s request
+ * timeout plus two bounded retry delays (4s each). Used to avoid starting a send that
+ * cannot finish before the outbox tick deadline.
+ */
+export const ALERT_SEND_WORST_CASE_MS = 32_000;
+
+type AlertProcessingOutcome =
+  | 'accepted'
+  | 'failed'
+  | 'skipped'
+  | 'not_claimed'
+  | 'lease_lost';
+
+async function processAlertById(
+  alertId: string,
+  options: { leaseMs?: number } = {},
+): Promise<AlertProcessingOutcome> {
   const now = new Date();
+  const leaseMs = Math.max(1, options.leaseMs ?? ALERT_PROCESSING_LEASE_MS);
+  const lockId = randomUUID();
   const claimFilter = {
     _id: new Types.ObjectId(alertId),
     status: 'queued',
@@ -420,10 +440,15 @@ async function processAlertById(alertId: string): Promise<void> {
   } as QueryFilter<Alert>;
   const claimed = await AlertModel.findOneAndUpdate(
     claimFilter,
-    { $set: { lockedUntil: new Date(now.getTime() + ALERT_PROCESSING_LEASE_MS) } },
+    {
+      $set: {
+        lockedUntil: new Date(now.getTime() + leaseMs),
+        lockId,
+      },
+    },
     { returnDocument: 'after' },
   );
-  if (!claimed) return;
+  if (!claimed) return 'not_claimed';
 
   const sender = getEmailSender();
   let result: EmailDeliveryResult;
@@ -459,6 +484,7 @@ async function processAlertById(alertId: string): Promise<void> {
     errorCode: result.errorCode ?? null,
     attemptCount: result.attempts ?? 0,
     lockedUntil: null,
+    lockId: null,
   };
 
   if (result.status === 'accepted') {
@@ -478,7 +504,20 @@ async function processAlertById(alertId: string): Promise<void> {
     update.providerThreadId = null;
   }
 
-  await AlertModel.findByIdAndUpdate(claimed._id, { $set: update });
+  // Only the worker that still owns the queue lease may record the provider outcome.
+  // If the lease expired and another worker reclaimed the alert, the stale result is discarded.
+  const finalized = await AlertModel.findOneAndUpdate(
+    { _id: claimed._id, status: 'queued', lockId },
+    { $set: update },
+    { returnDocument: 'after' },
+  );
+  if (!finalized) {
+    logger.warn(
+      { alertId: String(claimed._id), provider: result.provider },
+      'Alert delivery lease was lost before finalization',
+    );
+    return 'lease_lost';
+  }
   if (result.status === 'failed') {
     logger.warn(
       {
@@ -490,6 +529,7 @@ async function processAlertById(alertId: string): Promise<void> {
       'Alert delivery failed',
     );
   }
+  return result.status;
 }
 
 /** Schedules one outbox alert, deduplicating concurrent work for the same alert id. */
@@ -498,6 +538,7 @@ export function scheduleAlertProcessing(alertId: string): Promise<void> {
   if (existing) return existing;
 
   const task = processAlertById(alertId)
+    .then(() => undefined)
     .catch((error: unknown) => {
       logger.error(
         {
@@ -539,10 +580,105 @@ export async function resumeQueuedAlerts(): Promise<number> {
   return queued.length;
 }
 
+export interface AlertOutboxTickOptions {
+  /** Maximum sends running at the same time. */
+  concurrency?: number;
+  /** Hard cap on alerts processed in this tick. */
+  maxAlerts?: number;
+  /** Wall-clock budget for the whole tick. */
+  maxDurationMs?: number;
+  /** Lease duration for each claimed alert. */
+  leaseMs?: number;
+  /** Minimum remaining wall-clock time required before starting another send. */
+  minStartBudgetMs?: number;
+}
+
+export interface AlertOutboxTickSummary {
+  claimed: number;
+  accepted: number;
+  failed: number;
+  skipped: number;
+  leaseLost: number;
+  budgetExhausted: boolean;
+  durationMs: number;
+  startedAt: string;
+  finishedAt: string;
+}
+
+/**
+ * Bounded outbox drain used by the Vercel scheduled function and the local worker.
+ * Atomically leases queued (or expired-lease) alerts, sends them through the configured
+ * email sender with a deterministic Idempotency-Key, and only records an outcome when
+ * this worker still owns the lease. Never marks a message delivered.
+ */
+export async function runAlertOutboxTick(
+  options: AlertOutboxTickOptions = {},
+): Promise<AlertOutboxTickSummary> {
+  const startedAt = new Date();
+  const startedMs = startedAt.getTime();
+  const maxDurationMs = Math.max(1, options.maxDurationMs ?? env.alertOutbox.tickBudgetMs);
+  const deadlineMs = startedMs + maxDurationMs;
+  const concurrency = Math.max(1, options.concurrency ?? env.alertOutbox.concurrency);
+  const maxAlerts = Math.max(1, options.maxAlerts ?? env.alertOutbox.maxAlertsPerTick);
+  const leaseMs = Math.max(1, options.leaseMs ?? ALERT_PROCESSING_LEASE_MS);
+  const minStartBudgetMs = Math.max(0, options.minStartBudgetMs ?? ALERT_SEND_WORST_CASE_MS);
+
+  const summary: AlertOutboxTickSummary = {
+    claimed: 0,
+    accepted: 0,
+    failed: 0,
+    skipped: 0,
+    leaseLost: 0,
+    budgetExhausted: false,
+    durationMs: 0,
+    startedAt: startedAt.toISOString(),
+    finishedAt: startedAt.toISOString(),
+  };
+  let remainingSlots = maxAlerts;
+
+  async function worker(): Promise<void> {
+    while (!summary.budgetExhausted) {
+      if (remainingSlots <= 0) return;
+      const nowMs = Date.now();
+      if (deadlineMs - nowMs < minStartBudgetMs) {
+        summary.budgetExhausted = true;
+        return;
+      }
+
+      const candidate = await AlertModel.findOne({
+        status: 'queued',
+        $or: [{ lockedUntil: null }, { lockedUntil: { $lte: new Date(nowMs) } }],
+      } as QueryFilter<Alert>)
+        .select('_id')
+        .sort({ createdAt: 1, _id: 1 })
+        .lean();
+      if (!candidate) return;
+
+      const outcome = await processAlertById(String(candidate._id), { leaseMs });
+      if (outcome === 'not_claimed') continue;
+      remainingSlots -= 1;
+      summary.claimed += 1;
+      if (outcome === 'accepted' || outcome === 'failed' || outcome === 'skipped') {
+        summary[outcome] += 1;
+      } else if (outcome === 'lease_lost') {
+        summary.leaseLost += 1;
+      }
+    }
+  }
+
+  const workerCount = Math.min(concurrency, maxAlerts);
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+  const finishedAt = new Date();
+  summary.durationMs = finishedAt.getTime() - startedMs;
+  summary.finishedAt = finishedAt.toISOString();
+  return summary;
+}
+
 /** Starts the periodic outbox sweep that reclaims queued/stale alerts. */
 export function startAlertOutboxWorker(intervalMs = 30_000): () => void {
   const timer = setInterval(() => {
-    void resumeQueuedAlerts().catch((error: unknown) => {
+    void runAlertOutboxTick().catch((error: unknown) => {
       logger.error(
         { err: error instanceof Error ? error.name : 'unknown' },
         'Alert outbox sweep failed',

@@ -28,6 +28,7 @@ import { FieldError, FormError } from '@/components/shared/form-status';
 import { isApiError } from '@/services/api';
 import { servicesApi, type ServiceInput } from '@/services/services';
 import {
+  HOSTED_SCHEDULE_NOTICE,
   INTERVAL_OPTIONS,
   SLOW_THRESHOLD_OPTIONS,
   TIMEOUT_OPTIONS,
@@ -311,6 +312,10 @@ export function ServiceFormDialog({ open, onOpenChange, service, onSaved }: Serv
               <FieldError id="service-timeout-error" message={errors.timeoutMs?.message} />
             </div>
           </div>
+
+          <p className="rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs leading-relaxed text-muted-foreground">
+            {HOSTED_SCHEDULE_NOTICE}
+          </p>
 
           <div className="space-y-1.5">
             <Label htmlFor="service-slow-threshold">Slow response threshold</Label>

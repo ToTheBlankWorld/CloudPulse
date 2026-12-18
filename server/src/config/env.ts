@@ -63,7 +63,8 @@ const RawEnvSchema = z.object({
   COOKIE_DOMAIN: z.string().optional().default(''),
   COOKIE_SECURE: booleanish.default(false),
   // Number of reverse-proxy hops in front of the API (Express `trust proxy`).
-  // 1 in production (single Render proxy) unless overridden; 0 (disabled) outside production.
+  // Defaults to 1 in production (single Vercel edge/proxy hop) and 0 elsewhere; override with
+  // TRUST_PROXY_HOPS only when an additional proxy sits in front of the function.
   TRUST_PROXY_HOPS: z.preprocess(
     (value) => (value === '' || value === undefined ? undefined : value),
     z.coerce.number().int().min(0).max(10).optional(),
@@ -78,6 +79,20 @@ const RawEnvSchema = z.object({
   MONITOR_ALLOWED_INTERVALS: csv('30,60,300,900,1800,3600'),
   CHECK_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(30),
   MONITOR_ALLOW_PRIVATE_TARGETS: booleanish.default(false),
+  // Bounds for the reusable monitoring tick (local scheduler and Vercel scheduled function).
+  MONITOR_TICK_BUDGET_MS: z.coerce.number().int().min(5000).max(900000).default(240000),
+  MONITOR_LEASE_MS: z.coerce.number().int().min(5000).max(900000).default(120000),
+  MONITOR_MAX_SERVICES_PER_TICK: z.coerce.number().int().min(1).max(500).default(50),
+  // Hosted schedule metadata surfaced honestly by health endpoints and docs.
+  MONITOR_SCHEDULE_CRON: z.string().trim().min(1).default('*/15 * * * *'),
+  MONITOR_SCHEDULE_JITTER_MINUTES: z.coerce.number().int().min(0).max(15).default(15),
+
+  // Bounds for the persistent alert outbox sweep (local worker and Vercel scheduled function).
+  ALERT_OUTBOX_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(3),
+  ALERT_OUTBOX_MAX_ALERTS_PER_TICK: z.coerce.number().int().min(1).max(200).default(10),
+  ALERT_OUTBOX_TICK_BUDGET_MS: z.coerce.number().int().min(5000).max(900000).default(240000),
+  ALERT_OUTBOX_SCHEDULE_CRON: z.string().trim().min(1).default('*/30 * * * *'),
+  ALERT_OUTBOX_SCHEDULE_JITTER_MINUTES: z.coerce.number().int().min(0).max(15).default(15),
 
   AGENTMAIL_API_KEY: z.string().optional().default(''),
   AGENTMAIL_INBOX_ID: z.preprocess(
@@ -98,6 +113,19 @@ export interface MonitorConfig {
   allowedIntervals: number[];
   checkRetentionDays: number;
   allowPrivateTargets: boolean;
+  tickBudgetMs: number;
+  leaseMs: number;
+  maxServicesPerTick: number;
+  scheduleCron: string;
+  scheduleJitterMinutes: number;
+}
+
+export interface AlertOutboxConfig {
+  concurrency: number;
+  maxAlertsPerTick: number;
+  tickBudgetMs: number;
+  scheduleCron: string;
+  scheduleJitterMinutes: number;
 }
 
 export interface AgentMailConfig {
@@ -167,6 +195,18 @@ function buildEnv() {
       allowedIntervals,
       checkRetentionDays: raw.CHECK_RETENTION_DAYS,
       allowPrivateTargets: raw.MONITOR_ALLOW_PRIVATE_TARGETS,
+      tickBudgetMs: raw.MONITOR_TICK_BUDGET_MS,
+      leaseMs: raw.MONITOR_LEASE_MS,
+      maxServicesPerTick: raw.MONITOR_MAX_SERVICES_PER_TICK,
+      scheduleCron: raw.MONITOR_SCHEDULE_CRON,
+      scheduleJitterMinutes: raw.MONITOR_SCHEDULE_JITTER_MINUTES,
+    }),
+    alertOutbox: Object.freeze<AlertOutboxConfig>({
+      concurrency: raw.ALERT_OUTBOX_CONCURRENCY,
+      maxAlertsPerTick: raw.ALERT_OUTBOX_MAX_ALERTS_PER_TICK,
+      tickBudgetMs: raw.ALERT_OUTBOX_TICK_BUDGET_MS,
+      scheduleCron: raw.ALERT_OUTBOX_SCHEDULE_CRON,
+      scheduleJitterMinutes: raw.ALERT_OUTBOX_SCHEDULE_JITTER_MINUTES,
     }),
     agentmail: Object.freeze<AgentMailConfig>({
       apiKey: raw.AGENTMAIL_API_KEY,

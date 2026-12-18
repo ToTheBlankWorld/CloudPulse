@@ -1,8 +1,8 @@
 # CloudPulse
 
-**CloudPulse** is a cloud and service monitoring dashboard built as a MERN modular monolith. It registers HTTP/HTTPS endpoints, probes them on a real background schedule from the Node.js API process, records every result in MongoDB, opens and resolves incidents automatically, delivers honest email alerts through AgentMail with a persistent outbox, and presents availability and response-time analytics in a dark-first operations console.
+**CloudPulse** is a cloud and service monitoring dashboard built as a MERN modular monolith. It registers HTTP/HTTPS endpoints, probes them on a real schedule from bounded serverless ticks (or the local Node.js scheduler in development), records every result in MongoDB, opens and resolves incidents automatically, delivers honest email alerts through AgentMail with a persistent outbox, and presents availability and response-time analytics in a dark-first operations console.
 
-The repository contains a complete, tested, documented application: React + TypeScript SPA, Express 5 + TypeScript API, MongoDB/Mongoose data layer, an SSRF-safe HTTP monitoring engine, 268 automated tests (191 server, 77 client) plus 2 Playwright end-to-end tests, deployment configuration for Render + Vercel, and the assessment documentation.
+The repository contains a complete, tested, documented application: React + TypeScript SPA, Express 5 + TypeScript API, MongoDB/Mongoose data layer, an SSRF-safe HTTP monitoring engine, 289 automated tests (212 server, 77 client) plus 2 Playwright end-to-end tests, Vercel-only serverless deployment configuration, and the assessment documentation.
 
 ![CloudPulse Overview — dark theme](screenshots/03-overview-dark.png)
 
@@ -26,42 +26,48 @@ All screenshots below were captured from the **real running application** by `np
 
 ## Features
 
-- **Real monitoring engine** — in-process scheduler, non-pooled HTTP/HTTPS probes with a hard timeout, DNS and redirect re-validation against an SSRF policy, bounded concurrency, atomic due-service claiming, durable check history with TTL retention, and a manual **Check now** action.
-- **Incidents lifecycle** — automatic open on `down`, dedupe via a partial unique index (one active incident per service), failure counting, acknowledgement, manual resolve, auto-resolve on recovery with computed duration, and ownership-scoped APIs.
+- **Real monitoring engine** — reusable bounded monitoring tick shared by the local scheduler and the private Vercel scheduled function: non-pooled HTTP/HTTPS probes with a hard timeout, DNS and redirect re-validation against an SSRF policy, bounded concurrency, atomic due-service leases with expiry recovery and budget deferral, durable check history with TTL retention, and a manual **Check now** action. In the hosted Vercel Hobby deployment, schedules are best-effort about every 15–30 minutes and shorter configured intervals are not honored.
+- **Incidents lifecycle** — automatic open on `down`, dedupe via a partial unique index (one active incident per service), failure counting, acknowledgement, manual resolve, auto-resolve on recovery with computed duration, lease-fenced writes so stale workers cannot modify incidents, and ownership-scoped APIs.
 - **Analytics** — overview, per-service breakdown and hourly/daily UTC trend buckets computed from real MongoDB aggregations; availability counts `up + degraded` as reachable, average response time is over reachable checks only, and empty data is reported as `null`/empty rather than invented.
-- **AgentMail alerting with honest delivery states** — per-user alert preferences, AgentMail delivery through the documented API (`cloudpulse@agentmail.to` inbox, API key only on the server), a persistent outbox with background retries and idempotency keys, dedupe per incident/type, a delivery log, a test-email action, and explicit `queued` / `accepted` / `delivered` / `failed` / `skipped` outcomes. `accepted` means AgentMail accepted the message for sending — **not** that it reached the inbox; `delivered` is reserved for future provider webhook delivery evidence and is never inferred from a send response. Without an API key the UI says **Not configured** and every send is recorded as `skipped` with the reason.
+- **AgentMail alerting with honest delivery states** — per-user alert preferences, AgentMail delivery through the documented API (`cloudpulse@agentmail.to` inbox, API key only on the server), a persistent outbox with lease-fenced concurrent claims and idempotency keys, dedupe per incident/type, a delivery log, a test-email action, and explicit `queued` / `accepted` / `delivered` / `failed` / `skipped` outcomes. `accepted` means AgentMail accepted the message for sending — **not** that it reached the inbox; `delivered` is reserved for future provider webhook delivery evidence and is never inferred from a send response. On Vercel Hobby the private outbox schedule can add up to about 45 minutes of delivery delay. Without an API key the UI says **Not configured** and every send is recorded as `skipped` with the reason.
 - **Cookie-based authentication** — short-lived JWT access cookie (`HttpOnly`, `SameSite=Lax`), rotating refresh cookie (`HttpOnly`, `SameSite=Strict`, path-scoped), CSRF double-submit token + `Origin` allowlist, bcrypt hashing, per-user session versioning, session cap, and single-flight refresh in the SPA.
-- **Complete operations UI** — Overview, Services, Service detail, History, Incidents, Analytics, Alert settings, User settings, Login/Register, Not Found and Error pages, lazy-loaded routes, skeleton/error/empty states, dark and light themes, restrained teal accent, keyboard-accessible dialogs and menus.
+- **Complete operations UI** — Overview, Services, Service detail, History, Incidents, Analytics, Alert settings, User settings, Login/Register, Not Found and Error pages, lazy-loaded routes, skeleton/error/empty states, dark and light themes, restrained teal accent, keyboard-accessible dialogs and menus, and honest hosted-schedule notices.
 - **Hardening and safe errors** — Helmet headers, CORS allowlist, 100 KB JSON limit, rate limits (API, auth, manual checks, test alerts), strict Zod objects rejecting mass assignment, owner-scoped 404s, and a structured error envelope with no stack traces in production.
-- **Tested at every layer** — unit, integration (real Express app + Mongoose on an ephemeral MongoDB), component/unit (RTL), and Playwright E2E against an isolated stack that never uses Atlas, real AgentMail credentials or real secrets.
+- **Tested at every layer** — unit, integration (real Express app + Mongoose on an ephemeral MongoDB), serverless handler/concurrency/lease tests, component/unit (RTL), and Playwright E2E against an isolated stack that never uses Atlas, real AgentMail credentials or real secrets.
 
 ## Architecture
 
 ```text
                                    Browser
-                                      │
+                                      │  same-origin (https://<project>.vercel.app)
             ┌─────────────────────────┴──────────────────────────┐
-            │  React 19 SPA (Vite 8, TypeScript, Tailwind CSS 4)  │
-            │  React Router · TanStack Query · RHF + Zod · Recharts│
+            │  Vercel static SPA (React 19, Vite 8, TypeScript)   │
+            │  SPA fallback rewrite for non-/api paths             │
             └─────────────────────────┬──────────────────────────┘
-                                      │  /api/v1  (JSON, HttpOnly cookies + x-csrf-token)
+                                      │  /api/* rewritten to /api/index?__path=…
             ┌─────────────────────────▼──────────────────────────┐
-            │  Express 5 API (Node.js, TypeScript, ESM)           │
-            │  helmet · cors · cookie-parser · pino · rate limits │
-            │                                                     │
-            │  modules: auth · users · services · monitoring       │
-            │           incidents · analytics · alerts · health   │
-            │                                                     │
-            │  in-process scheduler ──► SSRF-safe checker ──► HTTP/HTTPS targets
-            │  alert outbox ──► AgentMail API (https://api.agentmail.to/v0)  │
+            │  api/index.mjs — Vercel Function (Express 5 app)    │
+            │  API function maxDuration 30 s, cached Mongo conn   │
+            │  (no in-process timers in the serverless function)  │
             └─────────────────────────┬──────────────────────────┘
-                                      │ Mongoose
-                            ┌─────────▼─────────┐
-                            │  MongoDB (Atlas)  │
-                            │  users, services, │
-                            │  checkresults,    │
-                            │  incidents, alerts│
-                            └───────────────────┘
+                                      │  Mongoose (cached across warm invocations)
+            ┌─────────────────────────▼──────────────────────────┐
+            │  MongoDB Atlas                                     │
+            │  users, services, checkresults, incidents, alerts, │
+            │  schedulerun ledger                                │
+            └─────────────▲───────────────────────▲──────────────┘
+                          │                       │
+     private schedule/v1beta function        private schedule/v1beta function
+     api/monitor.mjs (maxDuration 300 s)     api/alert-outbox.mjs (maxDuration 300 s)
+     bounded monitoring tick                 bounded outbox drain
+     atomic leases + expiry recovery         atomic lockId leases + idempotency
+                          │                       │
+                          ▼                       ▼
+        SSRF-safe checker ──► HTTP/HTTPS targets    AgentMail API (https://api.agentmail.to/v0)
+
+Local development (`npm run dev` / `npm run start`) keeps the same Express app and
+runs the local in-process scheduler/outbox worker; no permanent Node process or
+in-process timer is relied on in the Vercel deployment.
 ```
 
 ### Backend module boundaries
@@ -73,18 +79,19 @@ Each module owns its routes, controller, service (business logic), Mongoose mode
 | `auth` | Register, login, refresh rotation, logout, current user, JWT/cookie helpers, password change support |
 | `users` | Profile update (name, email, alert preferences) and password change |
 | `services` | Owner-scoped CRUD of monitored endpoints, URL policy, pause/resume, cascade delete |
-| `monitoring` | SSRF policy, HTTP/HTTPS checker, check persistence, snapshot updates, incident orchestration, scheduler |
+| `monitoring` | SSRF policy, HTTP/HTTPS checker, check persistence, snapshot updates, incident orchestration, bounded scheduler tick |
 | `incidents` | List/filter, detail, idempotent acknowledge, manual resolve, automatic resolve helpers |
 | `analytics` | Overview, service breakdown and trend aggregations with UTC bucketing |
 | `alerts` | Preference gating, persistent outbox, AgentMail transport with bounded retries and idempotency, branded HTML/text templates, delivery log, status and test alert |
-| `health` | `/api/health` and `/api/v1/health` liveness probes with database state |
+| `health` | `/api/health` and `/api/v1/health` liveness probes with database state and honest schedule metadata |
+| `serverless` | Vercel entry handlers, `/api/*` rewrite path restoration, cached DB connection bootstrap, schedule CloudEvent validation and idempotent execution ledger |
 
 ### Monitoring lifecycle
 
-1. A service is created with a validated URL, interval, timeout and slow threshold. Enabled services are due immediately; the scheduler claims due services atomically and advances `nextCheckAt`.
+1. A service is created with a validated URL, interval, timeout and slow threshold. Enabled services are due immediately. A monitoring tick — the local scheduler or the private Vercel scheduled function — atomically leases due services, advances `nextCheckAt`, recovers expired leases, and defers work that would exceed its bounded time budget or per-tick service cap. On Vercel Hobby the schedule runs at most every 15 minutes with a 15-minute jitter window, so hosted checks are best-effort about every 15–30 minutes; shorter configured intervals are not honored in the hosted deployment.
 2. Each probe opens a fresh connection, validates **every** DNS answer and every redirect target (max 3 hops) against the SSRF policy, reads only the status line and headers, and classifies the result: `up` (HTTP 200–399, fast), `degraded` (HTTP 200–399 but slower than the threshold), or `down` (anything else, with a safe message and stable `errorType`).
-3. A `down` result opens a new incident or increments the existing active incident's `failureCount`; a passing result (`up` or `degraded`) auto-resolves the active incident.
-4. Newly opened incidents and automatic recoveries persist one alert per incident/type in the persistent outbox and return without waiting for the email provider. A background worker delivers it through AgentMail with a timeout, bounded exponential-backoff retries and a deterministic `Idempotency-Key`; outcomes are recorded honestly as `queued`, `accepted`, `failed` or `skipped` (never `delivered` without provider delivery evidence). Manual resolution never sends a recovery email.
+3. A `down` result opens a new incident or increments the existing active incident's `failureCount`; a passing result (`up` or `degraded`) auto-resolves the active incident. Scheduled completion is lease-fenced so a stale worker cannot write incidents after another invocation reclaimed the service.
+4. Newly opened incidents and automatic recoveries persist one alert per incident/type in the persistent outbox and return without waiting for the email provider. Delivery is performed by the local background worker in development or by the private `api/alert-outbox.mjs` scheduled function on Vercel, using lease-fenced atomic claims and a deterministic `Idempotency-Key`. On Vercel Hobby that schedule can add up to about 45 minutes of delay. Outcomes are recorded honestly as `queued`, `accepted`, `failed` or `skipped` (never `delivered` without provider delivery evidence). Manual resolution never sends a recovery email.
 5. The SPA reads all of this through typed API modules with TanStack Query caching, optimistic-free refresh/invalidate flows, and honest empty/error states.
 
 For the full route-by-route contract see [`docs/api/api-reference.md`](docs/api/api-reference.md).
@@ -97,7 +104,7 @@ For the full route-by-route contract see [`docs/api/api-reference.md`](docs/api/
 | Server | Node.js ≥ 22 (ESM), Express 5, TypeScript 5.9, Mongoose 9, MongoDB, Zod 4, JWT (`jsonwebtoken`), bcryptjs, Helmet, `express-rate-limit`, Pino, `ipaddr.js`, built-in `fetch` for AgentMail |
 | Testing | Vitest 5, Supertest, React Testing Library + jsdom + user-event, MongoDB Memory Server, Playwright 1.66 (Chromium) |
 | Tooling | npm workspaces, ESLint 10 (flat config, typescript-eslint), Prettier, `tsx`, `concurrently` |
-| Deployment config | Render Blueprint (`render.yaml`), Vercel static SPA + `/api/*` rewrite (`client/vercel.json`) |
+| Deployment config | Vercel-only: root `vercel.json` (static SPA, `api/index.mjs` API function, private `schedule/v1beta` functions via `@vercel/schedules`); no Render configuration |
 
 ## Project structure
 
@@ -107,21 +114,23 @@ CloudPulse/
 │  ├─ src/app/                 Router, route guards, theme provider
 │  ├─ src/components/          UI primitives, layout shell, shared tables/badges/charts
 │  ├─ src/features/            auth, overview, services, history, incidents, analytics, settings, errors
-│  ├─ src/services/            fetch wrapper (CSRF + single-flight refresh) and per-resource API modules
-│  └─ vercel.json              Vercel rewrite/SPA/header configuration
+│  └─ src/services/            fetch wrapper (CSRF + single-flight refresh) and per-resource API modules
 ├─ server/                     Express API (feature modules, middleware, config, scripts)
 │  ├─ src/modules/             auth, users, services, monitoring, incidents, analytics, alerts, health
+│  ├─ src/serverless/          Vercel API/schedule handlers, rewrite restoration, schedule ledger model
 │  ├─ src/middleware/          auth, csrf, validate, rateLimit, errorHandler
 │  ├─ src/config/              env validation, Pino logger with redaction
 │  ├─ src/scripts/seed.ts      Idempotent demo account seeder
 │  └─ tests/                   unit + integration suites (Vitest)
+├─ api/                        Vercel Functions: index.mjs (API), monitor.mjs, alert-outbox.mjs
+├─ vercel.json                 Vercel build/output/functions/schedules/rewrites/headers
 ├─ e2e/                        Playwright journey spec
 ├─ scripts/
 │  ├─ e2e-stack.mjs            Isolated E2E stack (in-memory MongoDB, API, preview, controllable target)
-│  └─ capture-screenshots.mjs  Reproducible README screenshot capture against the isolated stack
+│  ├─ capture-screenshots.mjs  Reproducible README screenshot capture against the isolated stack
+│  └─ verify-vercel-local.mjs  Non-linking local compatibility harness for the actual Vercel entry points
 ├─ screenshots/                Real screenshots captured from the running app
 ├─ docs/                       architecture, API reference, testing, security, deployment, Code0, status
-├─ render.yaml                 Render Blueprint for the API
 ├─ .env.example                Environment template (placeholders only)
 └─ package.json                npm workspaces + root scripts
 ```
@@ -158,7 +167,7 @@ npm run dev
 - API: `http://localhost:5000` (`/api/health` for liveness)
 - Web app: `http://localhost:5173` — Vite proxies `/api` to the API
 
-Register an account in the UI, add a service such as `https://example.com`, and either wait for the scheduler or press **Check now**.
+Register an account in the UI, add a service such as `https://example.com`, and either wait for the local scheduler or press **Check now**. Local development uses the in-process scheduler/outbox worker; the Vercel API function does not start timers.
 
 > Windows note: if PowerShell blocks `npm.ps1`, invoke `& "C:\Program Files\nodejs\npm.cmd" <script>`. npm 11 install scripts for `esbuild` and `mongodb-memory-server` are declared in root `package.json` `allowScripts`.
 
@@ -170,16 +179,16 @@ SEED_EMAIL=you@example.com SEED_PASSWORD='…' npm run seed
 SEED_EXAMPLES=true npm run seed               # also adds example.com, wikipedia.org, httpbin.org/status/200
 ```
 
-The seeder is idempotent: re-running updates the name/password, revokes existing sessions of that account, and never prints `MONGODB_URI` or secrets (an explicitly supplied `SEED_PASSWORD` is not echoed; a generated one is shown once). Example services are only added behind `SEED_EXAMPLES=true` and are skipped when a service with the same name already exists for that user.
+The seeder is idempotent: re-running updates the name/password, revokes existing sessions of that account, and never prints `MONGODB_URI` or secrets (an explicitly supplied `SEED_PASSWORD` is not echoed; a generated one is shown once). Example services are only added behind `SEED_EXAMPLES=true` and are skipped when a service with the same name already exists for that user. Never run seed scripts against production Atlas.
 
 ### 4. Production build locally
 
 ```bash
 npm run build
-npm run start                                 # serves the built API from server/dist
+npm run start                                 # local Node server from server/dist (with local scheduler)
 ```
 
-The SPA build (`client/dist`) is static and can be served by any static host; it expects the API under `/api/v1` (same-origin) unless `VITE_API_BASE_URL` is set at build time.
+The SPA build (`client/dist`) is static and served by Vercel in production; it expects the API under `/api/v1` (same-origin) unless `VITE_API_BASE_URL` is set at build time. For a non-linking check of the actual Vercel function entry points against an ephemeral MongoDB, run `npm run verify:vercel-local`.
 
 ## Environment variables
 
@@ -188,23 +197,27 @@ The complete annotated template lives in [`.env.example`](.env.example). Key set
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `NODE_ENV` | `development` | `production` forces `COOKIE_SECURE=true`, hides stack traces and defaults `TRUST_PROXY_HOPS` to `1` |
-| `PORT` | `5000` | API port (`PORT` is injected by Render in production) |
-| `CLIENT_ORIGIN` | `http://localhost:5173` | Comma-separated exact browser origins allowed by CORS and the CSRF `Origin` check |
+| `PORT` | `5000` | Local Node API port; Vercel Functions do not need it |
+| `CLIENT_ORIGIN` | `http://localhost:5173` | Comma-separated exact browser origins allowed by CORS and the CSRF `Origin` check (set to the exact Vercel production origin) |
 | `MONGODB_URI` | *(required outside tests)* | MongoDB/Atlas connection string |
 | `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET` | *(required, distinct, ≥ 32 chars)* | HS256 signing secrets for access/refresh tokens |
 | `ACCESS_TOKEN_TTL_SECONDS` / `REFRESH_TOKEN_TTL_DAYS` | `900` / `7` | Cookie token lifetimes |
 | `COOKIE_SECURE` / `COOKIE_DOMAIN` | `false` (forced `true` in production) / empty | Cookie attributes; leave `COOKIE_DOMAIN` empty for host-only cookies |
-| `TRUST_PROXY_HOPS` | `1` in production, `0` otherwise | Express `trust proxy` hops for real client IPs |
+| `TRUST_PROXY_HOPS` | `1` in production, `0` otherwise | Express `trust proxy` hops for real client IPs (1 for the single Vercel function proxy hop) |
 | `AUTH_RATE_LIMIT_MAX` / `API_RATE_LIMIT_MAX` / `RATE_LIMIT_ENABLED` | `30` / `600` / `true` | 15-minute auth and API limits per IP |
-| `MONITOR_ENABLED` / `MONITOR_TICK_MS` / `MONITOR_CONCURRENCY` | `true` / `5000` / `5` | Background scheduler toggle, scan interval and probe concurrency |
-| `MONITOR_ALLOWED_INTERVALS` | `30,60,300,900,1800,3600` | Allowed check intervals (seconds) |
+| `MONITOR_ENABLED` / `MONITOR_TICK_MS` / `MONITOR_CONCURRENCY` | `true` / `5000` / `5` | Local scheduler toggle, scan interval and probe concurrency |
+| `MONITOR_TICK_BUDGET_MS` / `MONITOR_LEASE_MS` / `MONITOR_MAX_SERVICES_PER_TICK` | `240000` / `120000` / `50` | Bounded tick wall-clock budget, service lease length and per-tick cap |
+| `MONITOR_SCHEDULE_CRON` / `MONITOR_SCHEDULE_JITTER_MINUTES` | `*/15 * * * *` / `15` | Hosted schedule metadata surfaced by health/UI; must match `vercel.json` when changed |
+| `ALERT_OUTBOX_CONCURRENCY` / `ALERT_OUTBOX_MAX_ALERTS_PER_TICK` / `ALERT_OUTBOX_TICK_BUDGET_MS` | `3` / `10` / `240000` | Bounded outbox drain concurrency, batch cap and wall-clock budget |
+| `ALERT_OUTBOX_SCHEDULE_CRON` / `ALERT_OUTBOX_SCHEDULE_JITTER_MINUTES` | `*/30 * * * *` / `15` | Hosted outbox schedule metadata surfaced by alerts status/UI |
+| `MONITOR_ALLOWED_INTERVALS` | `30,60,300,900,1800,3600` | Allowed check intervals (seconds); hosted Vercel Hobby schedules cannot honor intervals shorter than the ~15–30 min cadence |
 | `CHECK_RETENTION_DAYS` | `30` | TTL retention for raw check results |
 | `MONITOR_ALLOW_PRIVATE_TARGETS` | `false` | **Test-only escape hatch for loopback targets — never enable in production** |
-| `AGENTMAIL_API_KEY` | blank | **Server-only secret.** AgentMail API key sent only in the `Authorization` header to `https://api.agentmail.to/v0`; blank means alerts are honestly recorded as `skipped` |
+| `AGENTMAIL_API_KEY` | blank | **Server-only secret.** AgentMail API key sent only in the `Authorization` header to `https://api.agentmail.to/v0`; blank means alerts are honestly recorded as `skipped`. Never use a `VITE_*` variable for secrets |
 | `AGENTMAIL_INBOX_ID` | `cloudpulse@agentmail.to` | AgentMail inbox used as the sender |
 | `ALERT_EMAIL_ENABLED` | `true` | Master email kill switch; when `false`, alerts are recorded as `skipped` without contacting AgentMail |
 | `LOG_LEVEL` | `info` | Pino log level (`silent` in tests) |
-| `VITE_API_BASE_URL` | `/api/v1` | Client build-time API base |
+| `VITE_API_BASE_URL` | `/api/v1` | Client build-time API base (keep relative `/api/v1` on Vercel so cookies stay first-party) |
 
 ## Available scripts
 
@@ -214,7 +227,7 @@ Run from the repository root.
 | --- | --- |
 | `npm run dev` | Starts API (`tsx watch`) and web app (Vite) concurrently |
 | `npm run build` | Builds `server/dist` (tsc) and `client/dist` (tsc + Vite) |
-| `npm run start` | Runs the built API (`node server/dist/server.js`) |
+| `npm run start` | Runs the built local Node API (`node server/dist/server.js`) |
 | `npm run typecheck` | `tsc --noEmit` for server and client |
 | `npm run lint` | ESLint 10 over server, client, scripts, e2e and config files |
 | `npm run format` | Prettier write |
@@ -222,28 +235,31 @@ Run from the repository root.
 | `npm run test:server` | Server Vitest suites (unit + integration on in-memory MongoDB) |
 | `npm run test:client` | Client Vitest + React Testing Library suites |
 | `npm run test:e2e` | Builds both workspaces, then runs Playwright against the isolated E2E stack |
+| `npm run verify:vercel-local` | Builds the server and runs the non-linking local compatibility harness against the actual `api/*.mjs` entry points and ephemeral MongoDB |
 | `npm run seed` | Seeds a demo account (see above) |
 | `npm run screenshots` | Captures `screenshots/*.png` from the running app on the isolated demo stack |
 
 ## Testing and quality
 
-Latest full validation — 2026-12-18 (AgentMail production email integration):
+Latest full validation — 2026-12-18 (Stage 14B Vercel-only serverless preparation):
 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | ✅ server + client |
 | `npm run lint` | ✅ 0 problems |
-| `npm run test:server` | ✅ 15 files, 191 tests |
+| `npm run test:server` | ✅ 16 files, 212 tests |
 | `npm run test:client` | ✅ 16 files, 77 tests |
 | `npm run build` | ✅ server `tsc` + client Vite build |
 | `npm run test:e2e` | ✅ 2 Playwright tests (Chromium) |
+| `npm run verify:vercel-local` | ✅ 26/26 entry-point compatibility checks |
 | `npm audit` | ✅ 0 vulnerabilities |
 
-- **Server (191 tests / 15 files):** unit tests for the SSRF policy, checker (real loopback server + nock), incident index races, rate limiters, AgentMail sender/transport boundary (mocked provider success, skip states, invalid recipient, unauthorized/forbidden, rate limits, send limits, outage/5xx retries, timeout/network retries, idempotency header, no credential/raw-error leakage) and Pino redaction; integration tests against the real Express app and Mongoose models for health, auth, users, services, monitoring, incidents, analytics, alerts (outbox queuing, background acceptance, resume/lease reclamation, duplicate prevention, service down/recovery, manual test outcomes, delivery status never fabricated as `delivered`) and security. The suite includes the Stage 12 login-path refresh-replay and active-session-cap regression tests.
-- **Client (77 tests / 16 files):** every page, route guards/path safety, error boundary and 404, auth context, the API client (CSRF bootstrap, single-flight refresh, structured errors), UI primitives, and the Alert settings page with AgentMail readiness, test-email outcomes and honest `queued`/`accepted`/`delivered`/`skipped`/`failed` status badges.
+- **Server (212 tests / 16 files):** unit tests for the SSRF policy, checker (real loopback server + nock), incident index races, rate limiters, AgentMail sender/transport boundary (mocked provider success, skip states, invalid recipient, unauthorized/forbidden, rate limits, send limits, outage/5xx retries, timeout/network retries, idempotency header, no credential/raw-error leakage) and Pino redaction; integration tests against the real Express app and Mongoose models for health, auth, users, services, monitoring, incidents, analytics, alerts (outbox queuing, background acceptance, resume/lease reclamation, duplicate prevention, service down/recovery, manual test outcomes, delivery status never fabricated as `delivered`) and security; plus `serverless.test.ts` (21 tests) covering Vercel API rewrite path restoration and traversal rejection, same-origin auth/cookies/CSRF, schedule metadata, database failure 503 vs honest health, cached Mongo single-flight/retry, invalid CloudEvent 400, scheduled monitoring/outbox handlers, duplicate and concurrent duplicate executionId, failed run ledger, concurrent monitoring claims, lease expiry/recovery, stale-worker discard, budget/max-service deferral, outbox concurrent claims/idempotency, stale sender fencing, interrupted lease recovery, budget deferral and failed status honesty. The suite includes the Stage 12 login-path refresh-replay and active-session-cap regression tests.
+- **Client (77 tests / 16 files):** every page, route guards/path safety, error boundary and 404, auth context, the API client (CSRF bootstrap, single-flight refresh, structured errors), UI primitives, and the Alert settings page with AgentMail readiness, test-email outcomes, honest `queued`/`accepted`/`delivered`/`skipped`/`failed` status badges and hosted-schedule notices.
 - **E2E (2 Playwright tests):** full journey — register, add a service, check a real local target, open/acknowledge/resolve/reopen incidents, review history and analytics, verify the honest `skipped` test-alert state without an AgentMail key, sign out/in, session refresh after clearing `cp_access`, 404 handling and unauthenticated deep-link protection — against a built API + built SPA + in-memory MongoDB + controllable target (`scripts/e2e-stack.mjs`). No Atlas, real AgentMail key or developer `.env` is used.
+- **Vercel entry-point compatibility (26/26):** `scripts/verify-vercel-local.mjs` imports the real `api/index.mjs`, `api/monitor.mjs` and `api/alert-outbox.mjs` handlers, simulates the `vercel.json` rewrite against an ephemeral MongoDB, and verifies health/schedule metadata, CORS/CSRF/cookies, nested CRUD/query, CloudEvent rejection/acceptance, duplicate executionId, concurrent claim exactly once, outbox skip/idempotency, rate limiting and JSON 404 envelopes. It does not use the Vercel CLI, read `.env`, link/create a project, or deploy anything.
 
-Details, per-file coverage and the bugs caught while building the E2E stack are in [`docs/testing/testing-strategy.md`](docs/testing/testing-strategy.md).
+Details, per-file coverage and the bugs caught while building the E2E stack are in [`docs/testing/testing-strategy.md`](docs/testing/testing-strategy.md). Local Stage 14A production-like evidence and Stage 14B compatibility results are in [`docs/testing/local-production-validation.md`](docs/testing/local-production-validation.md).
 
 ## AI-assisted engineering activities
 
@@ -259,12 +275,16 @@ Five structured activities were carried out against this repository with **OpenC
 
 ## Deployment
 
-Deployment configuration and the step-by-step runbook are in [`docs/deployment/deployment-guide.md`](docs/deployment/deployment-guide.md).
+Deployment architecture, Vercel Hobby limits, the manual project-creation gate and the step-by-step runbook are in [`docs/deployment/deployment-guide.md`](docs/deployment/deployment-guide.md).
 
-- **API on Render** — [`render.yaml`](render.yaml) Blueprint (`cloudpulse-api`, Node 22, health check `/api/health`, generated JWT secrets, secret prompts for `MONGODB_URI`, `CLIENT_ORIGIN`, `AGENTMAIL_API_KEY`, `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to`, `TRUST_PROXY_HOPS=2`, production cookie/monitor/rate-limit settings).
-- **SPA on Vercel** — [`client/vercel.json`](client/vercel.json) with root directory `client`: `/api/:path*` rewrite to the Render API, SPA fallback to `/index.html`, and baseline response headers. Cookies stay first-party through the rewrite.
-- **Verified locally:** a production-mode boot (`NODE_ENV=production`) against an ephemeral MongoDB confirmed health `200`, `Secure` cookies, CORS/CSRF rejection paths, safe error envelopes, `render.yaml` parsing and `vercel.json` validity.
-- **Not verified:** no live Render, Vercel or AgentMail deployment/send has been executed — this environment has no cloud credentials and no `AGENTMAIL_API_KEY`, so no genuine email has been sent and actual inbox receipt is unconfirmed. The rewrite target `https://cloudpulse-api.onrender.com` in `client/vercel.json` is a placeholder that must match the actual Render hostname, and Vercel preview origins must be added to `CLIENT_ORIGIN` if used. Render's free plan sleeps after inactivity, which pauses the in-process monitoring scheduler; use an always-on instance for real monitoring and a single instance (the scheduler claim is atomic, but rate limits and in-flight dedupe are in-process).
+- **Vercel-only architecture** — root [`vercel.json`](vercel.json) builds the server and SPA, serves `client/dist`, routes `/api/*` to [`api/index.mjs`](api/index.mjs) (the same Express app on the same origin), and declares two private scheduled functions with the `schedule/v1beta` trigger:
+  - [`api/monitor.mjs`](api/monitor.mjs) — `cloudpulse-monitor`, cron `*/15 * * * *` UTC, 15-minute jitter, maxDuration 300 s. On Hobby this is best-effort monitoring roughly every 15–30 minutes; shorter service intervals are not honored.
+  - [`api/alert-outbox.mjs`](api/alert-outbox.mjs) — `cloudpulse-alert-outbox`, cron `*/30 * * * *` UTC, 15-minute jitter, maxDuration 300 s. This can add up to about 45 minutes of alert delivery delay on Hobby.
+  - Both scheduled functions are private to Vercel Schedules (no public URL, no `CRON_SECRET`), validate CloudEvent requests through `@vercel/schedules`, record each `(schedule, executionId)` once in a TTL ledger, and rely on MongoDB atomic leases/expiry recovery and deterministic idempotency keys to prevent duplicate checks or duplicate sends.
+- **Serverless compatibility** — `api/index.mjs` uses a cached MongoDB connection with failure reset and no in-process timers; `server/src/serverless/` restores rewritten `/api/*` paths before Express and keeps the existing auth/CSRF/rate-limit/SSRF/incident/outbox semantics. The legacy Render Blueprint and client-level Vercel rewrite placeholder were removed.
+- **Manual gate pending** — **no Vercel project has been created, named or linked automatically, no production environment variables have been configured, and no preview or production deployment has been executed.** The user must manually create/name the Vercel project first; then the project can be linked and a preview verified before any production deploy with explicit confirmation.
+- **Local verification** — Stage 14B passed `typecheck`, `lint`, server 212 tests (16 files), client 77 tests (16 files), `build`, 2/2 Playwright E2E, `npm audit` 0 vulnerabilities, and 26/26 `verify:vercel-local` checks. Stage 14A verified genuine AgentMail sends and inbox content locally against isolated `cloudpulse_local_test`. `vercel dev --local` could not run on this Windows host because the Vercel CLI cache requires symlink creation (`EPERM`); this is documented in the deployment guide and local validation report.
+- **Hobby plan limits checked** — Schedules Beta requires Schedules to be enabled for the team; minimum schedule interval is 15 minutes, jitter is always 15 minutes, up to 100 schedules and 5,000 runs per billing period; function maxDuration defaults/max are 300 s with 2 GB / 1 vCPU; when the schedule run limit is exceeded, scheduled/manual runs are blocked until the next billing period. Re-check current Vercel limits before deploying.
 
 ## Security highlights
 
@@ -272,8 +292,9 @@ Deployment configuration and the step-by-step runbook are in [`docs/deployment/d
 - Tokens live only in `HttpOnly` cookies; CSRF uses a double-submit token plus exact `Origin` allowlist; CORS is allowlisted with credentials.
 - Rate limiting on `/api/v1`, authentication endpoints, manual checks and test alerts; Helmet security headers; 100 KB JSON limit; strict Zod objects; generic production errors.
 - SSRF-safe monitoring: scheme/credential checks, blocked hostnames, globally-routable-unicast IP validation at URL time **and** at DNS lookup time, redirect re-validation (max 3 hops), and no response bodies downloaded.
-- Pino redacts cookies, `Authorization`, CSRF headers, passwords, tokens, `AGENTMAIL_API_KEY` and other API keys; the AgentMail key is sent only in the `Authorization` header to the fixed official endpoint, never logged, returned by the API, rendered in the SPA, or committed. `.env` and `atlas-credentials.env` are git-ignored and `.env.example` contains placeholders only.
-- Residual risks (no email verification/password reset, in-memory rate-limit store, in-process single-instance scheduler, Chromium-only E2E, unverified live AgentMail send/inbox delivery, Atlas development access `0.0.0.0/0`) are listed honestly in [`docs/security/security-review.md`](docs/security/security-review.md).
+- Pino redacts cookies, `Authorization`, CSRF headers, passwords, tokens, `AGENTMAIL_API_KEY` and other API keys; the AgentMail key is sent only in the `Authorization` header to the fixed official endpoint, never logged, returned by the API, rendered in the SPA, or committed. All secrets are server-side Vercel environment variables — never `VITE_*` variables. `.env` and `atlas-credentials.env` are git-ignored and `.env.example` contains placeholders only.
+- Scheduled functions have no public URL and require a valid Vercel Schedules CloudEvent; schedule execution is idempotent per `executionId`, and monitoring/outbox claims are lease-fenced (stale workers cannot write results or send duplicates).
+- Residual risks (no email verification/password reset, per-instance in-memory rate-limit store, Hobby schedule best-effort cadence/jitter and run limits, no deployed Vercel project yet, `delivered` webhook not implemented, Atlas development access `0.0.0.0/0`) are listed honestly in [`docs/security/security-review.md`](docs/security/security-review.md).
 
 ## Code0 (CodeZero) assessment activities
 
@@ -283,13 +304,15 @@ The five assessment activities are prepared in [`docs/code0/`](docs/code0/README
 
 ## Known limitations
 
-- Email delivery is verified through mocked AgentMail transport tests and the honest `skipped` path end-to-end; no `AGENTMAIL_API_KEY` exists in this environment, so no genuine email was sent and actual inbox receipt is unverified. `delivered` is reserved for future AgentMail `message.delivered` webhook evidence and is never set from a send response.
-- Legacy alerts stored before this integration with the old `sent` status are not migrated to `accepted`.
-- The scheduler runs inside the API process. It is designed for a single instance (atomic claim prevents duplicate probes, but in-flight dedupe and rate limiting are in process). The alert outbox uses database leases, a startup resume and a 30 s sweep, but was not load-tested across multiple instances.
+- **No Vercel project or deployment yet:** Stage 14B prepared and locally verified the Vercel-only architecture, but no project has been created/linked, no production env vars are set, and no preview/production deployment exists. Manual project creation is the next gate.
+- **Hosted schedule cadence on Vercel Hobby:** `cloudpulse-monitor` runs at most every 15 minutes with a 15-minute jitter window (~15–30 min best effort), and `cloudpulse-alert-outbox` runs every 30 minutes with up to 15 minutes jitter (up to ~45 min delivery delay). Shorter service intervals offered by the UI are not honored in the hosted deployment; health/alerts metadata and UI notices state this honestly. Schedules are in Beta and deployment fails unless Schedules is enabled for the team.
+- **`vercel dev --local` not runnable on this Windows host:** the Vercel CLI cache symlink step failed with `EPERM` (no symlink privilege). The actual `api/*.mjs` handlers were exercised by `npm run verify:vercel-local` against an ephemeral MongoDB instead; a real Vercel preview remains to be verified after manual project creation.
+- **Email delivery:** genuine AgentMail API sends and inbox content were verified locally in Stage 14A against isolated `cloudpulse_local_test`; production AgentMail configuration is not yet set in Vercel. `delivered` is reserved for future AgentMail `message.delivered` webhook evidence and is never set from a send response. Legacy alerts stored before this integration with the old `sent` status are not migrated to `accepted`.
+- **Rate limiting and in-process state:** limiters use an in-memory store; in serverless they are per function instance/cold start and not shared across concurrent isolates. A multi-instance/shared rate-limit store would need external state (e.g. Redis or edge/WAF limits).
+- **Outbox and monitoring in serverless:** database leases, executionId idempotency and deterministic AgentMail idempotency keys prevent duplicate checks/sends across concurrent or retried invocations, but the system is designed for Hobby-scale workloads and has not been load-tested on Vercel.
 - No password reset, email verification or step-up authentication for email changes.
 - Automated browser tests run on Chromium only; responsive layout is covered by component/CSS inspection, not a mobile E2E project.
-- No live cloud deployment has been executed in this environment (configuration and runbook are ready).
-- The screenshots capture the isolated demo stack (ephemeral in-memory database, local demo target plus two public endpoints), not the Atlas database.
+- The screenshots capture the isolated demo stack (ephemeral in-memory database, local demo target plus two public endpoints), not Atlas.
 
 ## Documentation
 
@@ -298,6 +321,7 @@ The five assessment activities are prepared in [`docs/code0/`](docs/code0/README
 - [AI-assisted engineering activities](docs/engineering/README.md) — OpenCode architecture review, monitoring trace, backend review, real bug investigation/fix, test gap analysis
 - [Execution status](docs/development/EXECUTION_STATUS.md) — stage-by-stage record with commits and verification
 - [Testing strategy](docs/testing/testing-strategy.md) — test pyramid, per-file coverage, E2E stack, latest verified run
+- [Local production validation](docs/testing/local-production-validation.md) — Stage 14A local Atlas/AgentMail evidence and Stage 14B Vercel compatibility results
 - [Security review](docs/security/security-review.md) — trust boundaries, controls, fixes, residual risks
-- [Deployment guide](docs/deployment/deployment-guide.md) — Render + Vercel topology, runbook, production verification
+- [Deployment guide](docs/deployment/deployment-guide.md) — Vercel-only topology, schedules/limits, manual project-creation gate, runbook, verification
 - [Code0 assessment activities](docs/code0/README.md) — playbooks, reference work, and evidence conventions

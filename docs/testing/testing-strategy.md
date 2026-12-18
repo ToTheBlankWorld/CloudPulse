@@ -1,17 +1,17 @@
 # CloudPulse — Testing Strategy & Evidence
 
-> Last verified: 2026-12-18 (AgentMail production email integration final validation). Every number in this document comes from a real run in this workspace.
+> Last verified: 2026-12-18 (Stage 14B Vercel-only serverless preparation). Every number in this document comes from a real run in this workspace.
 
 ## 1. Test pyramid
 
 | Layer | Tooling | Scope | Files / tests |
 | --- | --- | --- | --- |
 | Server unit | Vitest | SSRF URL/IP policy, HTTP checker against a real local server, incident model races, rate limiters, AgentMail sender/transport boundary, log redaction | 6 files |
-| Server integration | Vitest + Supertest + `mongodb-memory-server` | Real Express app + real Mongoose models on an ephemeral MongoDB: health, auth, users, services, monitoring, incidents, analytics, alerts/outbox, security | 9 files |
+| Server integration | Vitest + Supertest + `mongodb-memory-server` | Real Express app + real Mongoose models on an ephemeral MongoDB: health, auth, users, services, monitoring, incidents, analytics, alerts/outbox, security, Vercel serverless handlers/schedules/leases/idempotency | 10 files |
 | Client component / unit | Vitest + React Testing Library + jsdom + user-event | Pages (Login, Register, Overview, Services, ServiceDetail, History, Incidents, Analytics, Alert settings, User settings), route guards, error boundary, 404, `apiRequest`/CSRF/refresh client, `AuthProvider`, primitives | 16 files / 77 tests |
 | End-to-end | Playwright (Chromium) | Built SPA + built API + in-memory MongoDB + controllable target endpoint: full user journey and unauthenticated deep-link protection | 1 spec / 2 tests |
 
-**Totals (after AgentMail integration, 2026-12-18):** 191 server tests across 15 files, 77 client tests across 16 files, 2 Playwright E2E tests. The Stage 12 AI-assisted engineering baseline was 180 server tests across 15 files (unit 88, integration 92) and 76 client tests across 16 files; AgentMail added 11 server tests (mock transport/sender coverage + expanded alerts integration coverage) and 1 client test for honest queued/accepted/delivered status rendering.
+**Totals (after Stage 14B, 2026-12-18):** **212 server tests across 16 files** (6 unit + 10 integration; includes 21 new tests in `server/tests/integration/serverless.test.ts`), **77 client tests across 16 files**, **2 Playwright E2E tests**, plus **26/26 non-linking Vercel entry-point compatibility checks** via `npm run verify:vercel-local`. The Stage 13 AgentMail baseline was 191 server tests across 15 files and 77 client tests across 16 files; Stage 14B added the 21 serverless tests and the harness.
 
 ## 2. Commands
 
@@ -21,10 +21,11 @@ Run from the repository root (`E:\Projects\CloudPulse`). On this Windows machine
 | --- | --- |
 | `npm run typecheck` | `tsc --noEmit` for server and client |
 | `npm run lint` | ESLint 10 flat config over server, client, scripts, e2e and config files |
-| `npm run test:server` | Vitest server suite (15 files, 191 tests) |
+| `npm run test:server` | Vitest server suite (16 files, 212 tests) |
 | `npm run test:client` | Vitest client suite (16 files, 77 tests) |
 | `npm run build` | Builds `server/dist` and the client production bundle (`client/dist`) |
 | `npm run test:e2e` | Runs `npm run build`, then Playwright; Playwright boots `scripts/e2e-stack.mjs` automatically |
+| `npm run verify:vercel-local` | Builds `server/dist`, then runs `scripts/verify-vercel-local.mjs`: non-linking compatibility harness importing the real `api/*.mjs` entry points against ephemeral MongoDB (never reads `.env`, no Vercel CLI/project link/deploy) |
 | `npm run test` | `test:server` followed by `test:client` |
 | `npm run seed` | Seeds a demo account (and optionally example services) into the database named by `MONGODB_URI`; see [§7](#7-delivery-artifacts-verified-in-stage-11) |
 | `npm run screenshots` | Boots the isolated stack + local demo target and captures `screenshots/*.png` from the running app; see [§7](#7-delivery-artifacts-verified-in-stage-11) |
@@ -52,7 +53,8 @@ Coverage by file:
 | `integration/analytics.test.ts` | Aggregation accuracy, null rates with no data, reachable-only averages, UTC trend buckets with null gaps, service breakdown, ownership |
 | `integration/alerts.test.ts` | Unconfigured `skipped` state (down/recovery/test), AgentMail accepted down/recovery with telemetry + dedupe, non-blocking persistent outbox (`queued` → `accepted`), preferences/custom recipient, manual resolve vs reopen, test alert accepted/failed/skipped, failed delivery isolation + no credential/raw-error leakage, outbox resume/idempotency key/active lease skipped/expired lease reclaimed, `delivered` never fabricated, filters/pagination/cascade/isolation |
 | `integration/security.test.ts` | Helmet headers + no fingerprint, CORS allow/deny, CSRF missing/wrong token, malformed JSON 400, oversized body 413, NoSQL operator rejection, unexpected/prototype-pollution fields, regex-escaped search, safe error envelopes, cross-user 404 non-disclosure |
-| `integration/health.test.ts` | Liveness payload, DB state, 404 envelope |
+| `integration/health.test.ts` | Liveness payload, DB state, schedule metadata, 404 envelope |
+| `integration/serverless.test.ts` | Vercel API rewrite path restoration + traversal rejection, same-origin auth/cookies/CSRF, schedule metadata, DB failure 503 vs honest health, cached Mongo single-flight/retry, invalid CloudEvent 400, scheduled monitoring/outbox handlers, duplicate/concurrent duplicate executionId, failed run ledger, concurrent monitoring claims, lease expiry/recovery, stale-worker discard, budget/max-service deferral, outbox concurrent claims/idempotency, stale-sender fencing, interrupted lease recovery, outbox budget deferral, failed status honesty (21 tests) |
 | `unit/checker.test.ts` | Real local HTTP target: 200, redirect, degraded, 4xx/5xx, timeout, refused, loopback block, redirect SSRF, 3-hop limit, mixed DNS answers, DNS failure |
 | `unit/ssrf.test.ts` | URL normalization/policy and literal/obfuscated IPv4/IPv6 ranges |
 | `unit/incident.test.ts` | Concurrent dedupe (partial unique index), resolution, reopening |
@@ -126,12 +128,12 @@ What the journey spec (`e2e/cloudpulse.spec.ts`) verifies against the real compi
 ## 6. Not covered by automated tests
 
 - Real public endpoints on the internet (SSRF-safe probing is exercised against loopback + nock/mocked DNS in unit tests).
-- Live AgentMail delivery with real credentials; only the honest `skipped` path runs against the real sender, and accepted/failed/skip/retry/outbox paths are verified with mocked `fetch` and the injected sender seam. No genuine email was sent to `cloudpulse@agentmail.to` and actual inbox receipt was not verified because `AGENTMAIL_API_KEY` is absent from this environment. AgentMail `message.delivered` webhook ingestion is not implemented, so `delivered` is intentionally never produced.
-- MongoDB Atlas in automated suites; the Atlas connection was verified separately with a `ping` in Stage 00, and root `.env` values are never read by tests or E2E.
+- Live AgentMail delivery inside automated suites: only the honest `skipped` path runs against the real sender in tests/E2E, and accepted/failed/skip/retry/outbox paths are verified there with mocked `fetch` and the injected sender seam. Separately, Stage 14A local production-like validation verified 16 genuine AgentMail inbox messages (test/down/recovery/outbox-resume) through the official API against isolated `cloudpulse_local_test`; see [`local-production-validation.md`](local-production-validation.md). AgentMail `message.delivered` webhook ingestion is not implemented, so `delivered` is intentionally never produced.
+- MongoDB Atlas in automated suites; the Atlas connection was verified separately with a `ping` in Stage 00. Stage 14A validated against isolated Atlas `cloudpulse_local_test`; root `.env` values are never read by tests, E2E or `verify:vercel-local`.
 - Browsers other than Chromium (no Firefox/WebKit projects yet) and mobile viewport E2E (responsive layout is covered only by static CSS/component tests and manual inspection so far).
-- Load, soak and multi-instance scheduler behaviour.
-- `server/src/scripts/seed.ts` against the real Atlas cluster: it was verified against an ephemeral in-memory MongoDB only (see §7); run `npm run seed` once with the real `.env` when a demo account is wanted.
-- Live Render/Vercel hosting and the Vercel rewrite → Render proxy chain: only local production-mode HTTP smoke checks were run (Stage 10). Playwright E2E runs against the local preview, not a deployed URL (`E2E_BASE_URL` can point it elsewhere once a deployment exists).
+- Load, soak and multi-instance scheduler behaviour beyond the concurrent/overlapping-invocation lease, idempotency and stale-worker tests in `serverless.test.ts`; no load test on deployed Vercel infrastructure.
+- `server/src/scripts/seed.ts` against the real Atlas cluster: it was verified against an ephemeral in-memory MongoDB only (see §7); run `npm run seed` once with the real `.env` when a demo account is wanted. Never run seed scripts against production Atlas.
+- Live Vercel hosting/deployment, the cloud `/api/*` rewrite proxy, real Vercel Schedules dispatch/timeouts and `vercel dev --local`: no project was created/linked and no deployment exists. `vercel dev --local` failed on this Windows host with a CLI cache symlink `EPERM` (environment limitation). Local compatibility is covered by `verify:vercel-local` + `serverless.test.ts` + a local production-mode smoke test from Stage 10; real preview verification is pending manual project creation. Playwright E2E runs against the local preview, not a deployed URL (`E2E_BASE_URL` can point it elsewhere once a deployment exists).
 
 ## 7. Delivery artifacts verified in Stage 11
 
@@ -161,22 +163,29 @@ Verified on 2026-12-18 with a real run against the built app:
 
 `docs/api/api-reference.md` was written by reading the actual routes, validators, controllers, models and services in `server/src`; `README.md` links to the checks above and labels the demo stack, seed status and unverified deployment honestly.
 
-## 8. Latest verified run (2026-12-18, AgentMail production email integration)
+## 8. Latest verified run (2026-12-18, Stage 14B Vercel-only serverless preparation)
 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | ✅ server + client |
 | `npm run lint` | ✅ 0 problems |
-| `npm run test:server` | ✅ 15 files, 191 tests |
+| `npm run test:server` | ✅ 16 files, **212 tests** |
 | `npm run test:client` | ✅ 16 files, 77 tests |
 | `npm run build` | ✅ server `tsc` + client Vite build |
-| `npm run test:e2e` | ✅ 2 tests passed (Chromium) |
-| `npm audit` | ✅ 0 vulnerabilities |
+| `npm run test:e2e` | ✅ 2 tests passed (Chromium, isolated stack) |
+| `npm run verify:vercel-local` | ✅ **26/26** checks against actual `api/index.mjs` / `api/monitor.mjs` / `api/alert-outbox.mjs` + ephemeral MongoDB |
+| `npm audit` | ✅ 0 vulnerabilities (root `@vercel/oidc` override `3.5.0`) |
 | `npm run screenshots` | ✅ 12 PNGs captured from the running app (Stage 11; demo stack has no AgentMail key so alerts show `Skipped`) |
 | `npm run seed` verification harness | ✅ 3 runs against ephemeral in-memory MongoDB (Stage 11) |
-| Genuine AgentMail send + inbox receipt | ❌ Not performed — `AGENTMAIL_API_KEY` missing; mocked tests and `skipped` E2E path only |
+| Genuine AgentMail send + inbox receipt | ✅ Verified locally in Stage 14A (16 inbox messages via official API against isolated `cloudpulse_local_test`); not yet exercised from a deployed Vercel project |
 
-### AgentMail test coverage summary (mocked/no real key)
+### Vercel entry-point compatibility coverage (`scripts/verify-vercel-local.mjs`, 26/26)
+
+- Imports the real root `api/index.mjs`, `api/monitor.mjs`, `api/alert-outbox.mjs` handlers from built `server/dist` in a temp cwd with all env explicitly set (no `.env` read, no Vercel CLI, no project linking, no deploy), and simulates the `/api/(.*)` → `/api/index?__path=$1` rewrite.
+- Verified: rewritten `GET /api/health` 200 + connected DB + Hobby schedule metadata; traversal rejection; CORS disallowed origin / allowed preflight with credentials; protected route 401; CSRF bootstrap cookie + security headers; nested rewritten registration 201; HttpOnly/Secure cookie scoping; mutation without CSRF 403 `CSRF_INVALID`; service creation + nested list query-string preservation; monitor schedule non-CloudEvent 400 / valid invocation 200 + real scheduled probe; duplicate `executionId` acknowledged without re-running; concurrent monitoring invocations claim a due service exactly once; outbox queued → honest `skipped` / `deliveredAt: null`; duplicate outbox `executionId` does not process newly queued alerts; rate-limit 429; JSON 404 envelope.
+- `vercel dev --local` itself could not run on this Windows host (CLI cache symlink `EPERM` / missing `SeCreateSymbolicLinkPrivilege`); documented in the deployment guide and local validation report. No project was linked and `.vercel` metadata was removed.
+
+### AgentMail test coverage summary (mocked/no real key in automated suites)
 
 - Provider success: mocked AgentMail 200 accepted with `message_id`/`thread_id`; verifies fixed endpoint, `Authorization` header only, no key in payload/logs, `accepted` status, `deliveredAt` null.
 - Failure classification: missing/malformed key and disabled alerts produce `skipped`; invalid recipient 400, unauthorized 401, forbidden/404/409/422, invalid response, transient 429 retry with backoff, hard 429 send-limit/quota no retry, 5xx outage with bounded retry then acceptance, exhausted outage `failed`, timeout/abort retries, network failure retries; auth/validation failures never retried; safe structured error codes with no raw provider body or key.

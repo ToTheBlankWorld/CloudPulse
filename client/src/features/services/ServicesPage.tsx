@@ -59,6 +59,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import {
+  HOSTED_SCHEDULE_NOTICE,
   formatInterval,
   formatRelativeTime,
   formatResponseTime,
@@ -247,6 +248,10 @@ export default function ServicesPage() {
           </>
         }
       />
+
+      <p className="rounded-lg border border-border bg-muted/40 px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+        {HOSTED_SCHEDULE_NOTICE}
+      </p>
 
       <Card className="overflow-hidden">
         {/* Toolbar */}

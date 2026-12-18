@@ -40,7 +40,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { formatDateTime, formatRelativeTime } from '@/lib/format';
+import { HOSTED_ALERT_OUTBOX_NOTICE, formatDateTime, formatRelativeTime } from '@/lib/format';
 import { getErrorMessage } from '@/lib/errors';
 import { cn } from '@/lib/utils';
 import { alertsApi } from '@/services/alerts';
@@ -195,6 +195,9 @@ function DeliveryCard({ effectiveAddress }: { effectiveAddress: string }) {
                 ? 'Incident and recovery emails are sent through AgentMail configured on the CloudPulse API. Provider acceptance means AgentMail accepted the message; inbox delivery is only confirmed by provider delivery evidence.'
                 : (delivery.skipReason ??
                   'Email delivery is unavailable on the server. Alerts are recorded as skipped instead of pretending to be sent.')}
+            </p>
+            <p className="rounded-lg border border-border bg-muted/40 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+              {HOSTED_ALERT_OUTBOX_NOTICE}
             </p>
             <p className="text-xs leading-relaxed text-muted-foreground">
               Test emails go to{' '}

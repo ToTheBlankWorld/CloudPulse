@@ -29,6 +29,9 @@ const serviceSchema = new Schema(
     consecutiveSuccesses: { type: Number, default: 0 },
     lastStatusChangeAt: { type: Date, default: null },
     nextCheckAt: { type: Date, default: null },
+    /** Worker lease for scheduled checks; prevents overlapping serverless invocations probing once. */
+    checkLeaseId: { type: String, default: null },
+    checkLeaseUntil: { type: Date, default: null },
     activeIncident: { type: Schema.Types.ObjectId, ref: 'Incident', default: null },
   },
   {
@@ -37,8 +40,9 @@ const serviceSchema = new Schema(
   },
 );
 
-// Scheduler claim query: due, enabled services ordered by nextCheckAt.
+// Scheduler claim query: due/unleased or expired-lease enabled services ordered by nextCheckAt.
 serviceSchema.index({ monitoringEnabled: 1, nextCheckAt: 1 });
+serviceSchema.index({ monitoringEnabled: 1, checkLeaseUntil: 1 });
 // Owner dashboards: most recent services first.
 serviceSchema.index({ owner: 1, createdAt: -1 });
 serviceSchema.index({ owner: 1, status: 1 });
