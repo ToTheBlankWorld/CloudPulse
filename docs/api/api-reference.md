@@ -447,13 +447,25 @@ Applied synchronously when a service is created or its URL is updated (and again
 
 Base: `/api/v1/alerts`. All require `cp_access`; `POST /test` also requires the CSRF header and is rate-limited to 5 requests / 15 minutes.
 
-Alerts are recorded for **newly opened** incidents (`down`) and for **automatic recovery** (`recovery`); manual incident resolution does not send a recovery email. A unique partial index on `dedupeKey` (`<incidentId>:<type>`) guarantees at most one down and one recovery alert per incident. Delivery status is always honest:
+Alerts are recorded for **newly opened** incidents (`down`) and for **automatic recovery** (`recovery`); manual incident resolution does not send a recovery email. A unique partial index on `dedupeKey` (`<incidentId>:<type>`) guarantees at most one down and one recovery alert per incident. Incident alerts are persisted in a MongoDB-backed outbox and delivered in the background so email provider latency never blocks checks or incident updates. Delivery status is always honest:
 
-- `skipped` — no provider was contacted because email delivery is unavailable (`provider: "none"`): `ALERT_EMAIL_ENABLED=false`, `SMTP_HOST` blank, or `SMTP_FROM` blank. `detail` explains why.
-- `sent` — the SMTP transport accepted the message (`provider: "smtp"`).
-- `failed` — the transport rejected or errored (or the process crashed mid-send; the row is reserved as `failed` first). `detail` is a safe summary, never a raw SMTP error.
+- `queued` — stored in the persistent outbox and waiting for a background worker (or a worker lease to expire). `detail` is `Alert is queued for AgentMail delivery.`
+- `accepted` — AgentMail returned HTTP 200 with a `message_id` (`provider: "agentmail"`, `acceptedAt` set, `providerMessageId` set). **This means AgentMail accepted the message for sending, not that it reached the recipient's inbox.** `deliveredAt` stays `null`.
+- `delivered` — reserved for future provider delivery evidence (AgentMail's `message.delivered` webhook). No webhook ingestion exists yet, so the send path never sets this status and `deliveredAt` is currently always `null`.
+- `failed` — AgentMail rejected the request (invalid recipient, unauthorized/forbidden, inbox not found, conflict, invalid request, message rejected, send limit) or transient failures exhausted bounded retries (timeout, network error, 5xx, short 429 rate limit). `errorCode` and `attemptCount` are stored; `detail` is a safe summary, never a raw provider response or credential.
+- `skipped` — no provider was contacted because email delivery is unavailable (`provider: "none"`): `ALERT_EMAIL_ENABLED=false`, `AGENTMAIL_API_KEY` missing or malformed, or `AGENTMAIL_INBOX_ID` missing. `detail` explains why.
 
-Alert sending is best-effort and never breaks a check or incident update.
+Alert delivery is best-effort and never breaks a check or incident update. Legacy alerts stored before the AgentMail integration with the old `sent` status are not migrated.
+
+#### AgentMail delivery behaviour
+
+- Fixed official endpoint: `POST https://api.agentmail.to/v0/inboxes/{AGENTMAIL_INBOX_ID}/messages/send` with `{ to: [recipient], subject, text, html }`. The API key is sent only in `Authorization: Bearer <key>`; the base URL is not configurable. Default inbox sender: `cloudpulse@agentmail.to`.
+- Per-request timeout: 8 s. Maximum 3 attempts with exponential backoff starting at 500 ms and capped at 4 s (a short `Retry-After` is honoured up to that cap).
+- Retried: network errors, timeouts, HTTP 5xx and short-lived HTTP 429 throughput limits. Not retried: HTTP 400/401/403/404/409/422, invalid responses, or 429 send-limit/quota responses and long `Retry-After` values (> 60 s), which are classified `SEND_LIMIT_REACHED`.
+- Deterministic idempotency key `cloudpulse-alert-<alertId>` is sent as `Idempotency-Key`, so retries or stale-lease reclamation for the same alert cannot create a duplicate email.
+- Outbox: `queued` alerts are claimed atomically with a 60 s `lockedUntil` lease. Queued alerts resume on API startup; a 30 s sweeper reclaims alerts with expired leases. In-process dedupe prevents concurrent workers processing the same alert. Shutdown stops the sweeper and drains in-flight deliveries for up to 5 s; anything unfinished remains `queued` with an expired/reclaimable lease.
+- Error codes: `INVALID_RECIPIENT`, `INVALID_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `MESSAGE_REJECTED`, `INBOX_NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `SEND_LIMIT_REACHED`, `PROVIDER_UNAVAILABLE`, `TIMEOUT`, `NETWORK_ERROR`, `INVALID_RESPONSE`, `UNKNOWN`.
+- Emails contain both branded HTML and plain text with service name, incident context, current status, severity, failure reason/duration where applicable, HTTP status and response time when recorded on the service, event timestamp and dashboard/incidents links. Missing metrics are omitted, never fabricated; HTML fields are escaped.
 
 ### `GET /alerts`
 
@@ -463,7 +475,7 @@ Newest first (`createdAt` desc, `_id` desc). `serviceName` is resolved for each 
 | --- | --- | --- | --- |
 | `page` | integer ≥ 1 | `1` | |
 | `limit` | integer 1–100 | `20` | |
-| `status` | `sent` \| `failed` \| `skipped` | — | |
+| `status` | `queued` \| `accepted` \| `delivered` \| `failed` \| `skipped` | — | |
 | `type` | `down` \| `recovery` \| `test` | — | |
 | `serviceId` | 24-hex string | — | Filters within the caller's own alerts; other-owned ids yield an empty list |
 
@@ -482,18 +494,18 @@ Describes whether the server can actually send email right now.
     "configured": false,
     "provider": "none",
     "alertsEnabled": true,
-    "skipReason": "SMTP is not configured on the server, so the alert was recorded as skipped instead of sent."
+    "skipReason": "AgentMail is not configured on the server (AGENTMAIL_API_KEY is missing), so the alert was recorded as skipped instead of sent."
   }
 }
 ```
 
-`provider` is `"smtp"` only when `ALERT_EMAIL_ENABLED=true`, `SMTP_HOST` is set and `SMTP_FROM` is set; otherwise `"none"` with a non-null `skipReason`.
+`provider` is `"agentmail"` only when `ALERT_EMAIL_ENABLED=true`, `AGENTMAIL_API_KEY` is present and well-formed, and `AGENTMAIL_INBOX_ID` is set; otherwise `"none"` with a non-null `skipReason`.
 
 ### `POST /alerts/test`
 
-No request body is read. Records and attempts a test email to the user's delivery address (preferred `alertPreferences.alertEmail`, else the account email). Test alerts bypass the `emailEnabled` / `notifyOnDown` / `notifyOnRecovery` event toggles and are never deduplicated.
+No request body is read. Records and attempts a test email to the user's delivery address (preferred `alertPreferences.alertEmail`, else the account email). Test alerts bypass the `emailEnabled` / `notifyOnDown` / `notifyOnRecovery` event toggles and are never deduplicated. Unlike incident alerts, the endpoint waits for the AgentMail outcome so the UI can report it honestly.
 
-- **201** `{ "alert": AlertDto }` — `type: "test"`, `serviceId: null`, `incidentId: null`; `status` reflects the real outcome (`skipped` when unconfigured)
+- **201** `{ "alert": AlertDto }` — `type: "test"`, `serviceId: null`, `incidentId: null`; `status` reflects the real outcome (`accepted`, `failed` or `skipped`; `accepted` still does not confirm inbox delivery)
 - **404** `USER_NOT_FOUND`
 - **429** `RATE_LIMITED`
 
@@ -594,15 +606,21 @@ No request body is read. Records and attempts a test email to the user's deliver
 | `channel` | `email` | |
 | `recipient` | string | lowercase delivery address used |
 | `subject` | string | |
-| `status` | `sent` \| `failed` \| `skipped` | |
-| `provider` | string | `smtp` or `none` |
-| `detail` | string \| null | skip reason or safe failure summary |
-| `sentAt` | string \| null | set only when actually sent |
+| `status` | `queued` \| `accepted` \| `delivered` \| `failed` \| `skipped` | `accepted` is provider acceptance, not confirmed inbox delivery |
+| `provider` | string | `agentmail` or `none` |
+| `detail` | string \| null | skip/queued explanation or safe failure summary |
+| `errorCode` | string \| null | safe AgentMail error code on failure, else `null` |
+| `attemptCount` | number | provider HTTP attempts made (0 before delivery) |
+| `providerMessageId` | string \| null | AgentMail `message_id` when accepted |
+| `acceptedAt` | string \| null | when AgentMail accepted the message (not delivery) |
+| `deliveredAt` | string \| null | provider delivery evidence timestamp; currently always `null` until webhook ingestion exists |
 | `createdAt` / `updatedAt` | string | |
+
+The stored `providerThreadId` and rendered email bodies are internal and not exposed by the API.
 
 ### `AlertDeliveryStatus`
 
-`{ configured: boolean, provider: "smtp" | "none", alertsEnabled: boolean, skipReason: string | null }`
+`{ configured: boolean, provider: "agentmail" | "none", alertsEnabled: boolean, skipReason: string | null }`
 
 ### `CheckStatsDto`
 

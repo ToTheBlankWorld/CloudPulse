@@ -1,14 +1,14 @@
 # CloudPulse
 
-**CloudPulse** is a cloud and service monitoring dashboard built as a MERN modular monolith. It registers HTTP/HTTPS endpoints, probes them on a real background schedule from the Node.js API process, records every result in MongoDB, opens and resolves incidents automatically, delivers honest email alerts through optional SMTP, and presents availability and response-time analytics in a dark-first operations console.
+**CloudPulse** is a cloud and service monitoring dashboard built as a MERN modular monolith. It registers HTTP/HTTPS endpoints, probes them on a real background schedule from the Node.js API process, records every result in MongoDB, opens and resolves incidents automatically, delivers honest email alerts through AgentMail with a persistent outbox, and presents availability and response-time analytics in a dark-first operations console.
 
-The repository contains a complete, tested, documented application: React + TypeScript SPA, Express 5 + TypeScript API, MongoDB/Mongoose data layer, an SSRF-safe HTTP monitoring engine, 256 automated tests (180 server, 76 client) plus 2 Playwright end-to-end tests, deployment configuration for Render + Vercel, and the assessment documentation.
+The repository contains a complete, tested, documented application: React + TypeScript SPA, Express 5 + TypeScript API, MongoDB/Mongoose data layer, an SSRF-safe HTTP monitoring engine, 268 automated tests (191 server, 77 client) plus 2 Playwright end-to-end tests, deployment configuration for Render + Vercel, and the assessment documentation.
 
 ![CloudPulse Overview — dark theme](screenshots/03-overview-dark.png)
 
 ## Screenshots
 
-All screenshots below were captured from the **real running application** by `npm run screenshots` (`scripts/capture-screenshots.mjs`) on 2026-12-18. The script boots the same isolated stack the E2E suite uses — built API, built SPA preview, ephemeral in-memory MongoDB, and a small local demo target — registers a throwaway demo account (`ava.chen@cloudpulse.dev`, lives only in that ephemeral database), monitors two public endpoints (`example.com`, `wikipedia.org`) plus three local demo endpoints (healthy / slow / failing), records real checks and incidents, and saves every page in dark and light themes. The demo stack has no SMTP server, so alerts honestly show **Not configured** and **Skipped** rather than pretending an email was sent. Nothing in the capture touches Atlas or the developer's `.env`.
+All screenshots below were captured from the **real running application** by `npm run screenshots` (`scripts/capture-screenshots.mjs`) on 2026-12-18. The script boots the same isolated stack the E2E suite uses — built API, built SPA preview, ephemeral in-memory MongoDB, and a small local demo target — registers a throwaway demo account (`ava.chen@cloudpulse.dev`, lives only in that ephemeral database), monitors two public endpoints (`example.com`, `wikipedia.org`) plus three local demo endpoints (healthy / slow / failing), records real checks and incidents, and saves every page in dark and light themes. The demo stack has no AgentMail API key, so alerts honestly show **Not configured** and **Skipped** rather than pretending an email was sent. Nothing in the capture touches Atlas or the developer's `.env`.
 
 | Login (dark) | Login (light) |
 | --- | --- |
@@ -29,11 +29,11 @@ All screenshots below were captured from the **real running application** by `np
 - **Real monitoring engine** — in-process scheduler, non-pooled HTTP/HTTPS probes with a hard timeout, DNS and redirect re-validation against an SSRF policy, bounded concurrency, atomic due-service claiming, durable check history with TTL retention, and a manual **Check now** action.
 - **Incidents lifecycle** — automatic open on `down`, dedupe via a partial unique index (one active incident per service), failure counting, acknowledgement, manual resolve, auto-resolve on recovery with computed duration, and ownership-scoped APIs.
 - **Analytics** — overview, per-service breakdown and hourly/daily UTC trend buckets computed from real MongoDB aggregations; availability counts `up + degraded` as reachable, average response time is over reachable checks only, and empty data is reported as `null`/empty rather than invented.
-- **Alerting with honest delivery states** — per-user alert preferences, optional SMTP delivery through nodemailer, dedupe per incident/type, a delivery log, a test-email action, and explicit `sent` / `failed` / `skipped` outcomes. Without SMTP configuration the UI says **Not configured** and every send is recorded as `skipped` with the reason.
+- **AgentMail alerting with honest delivery states** — per-user alert preferences, AgentMail delivery through the documented API (`cloudpulse@agentmail.to` inbox, API key only on the server), a persistent outbox with background retries and idempotency keys, dedupe per incident/type, a delivery log, a test-email action, and explicit `queued` / `accepted` / `delivered` / `failed` / `skipped` outcomes. `accepted` means AgentMail accepted the message for sending — **not** that it reached the inbox; `delivered` is reserved for future provider webhook delivery evidence and is never inferred from a send response. Without an API key the UI says **Not configured** and every send is recorded as `skipped` with the reason.
 - **Cookie-based authentication** — short-lived JWT access cookie (`HttpOnly`, `SameSite=Lax`), rotating refresh cookie (`HttpOnly`, `SameSite=Strict`, path-scoped), CSRF double-submit token + `Origin` allowlist, bcrypt hashing, per-user session versioning, session cap, and single-flight refresh in the SPA.
 - **Complete operations UI** — Overview, Services, Service detail, History, Incidents, Analytics, Alert settings, User settings, Login/Register, Not Found and Error pages, lazy-loaded routes, skeleton/error/empty states, dark and light themes, restrained teal accent, keyboard-accessible dialogs and menus.
 - **Hardening and safe errors** — Helmet headers, CORS allowlist, 100 KB JSON limit, rate limits (API, auth, manual checks, test alerts), strict Zod objects rejecting mass assignment, owner-scoped 404s, and a structured error envelope with no stack traces in production.
-- **Tested at every layer** — unit, integration (real Express app + Mongoose on an ephemeral MongoDB), component/unit (RTL), and Playwright E2E against an isolated stack that never uses Atlas, real SMTP or real secrets.
+- **Tested at every layer** — unit, integration (real Express app + Mongoose on an ephemeral MongoDB), component/unit (RTL), and Playwright E2E against an isolated stack that never uses Atlas, real AgentMail credentials or real secrets.
 
 ## Architecture
 
@@ -53,7 +53,7 @@ All screenshots below were captured from the **real running application** by `np
             │           incidents · analytics · alerts · health   │
             │                                                     │
             │  in-process scheduler ──► SSRF-safe checker ──► HTTP/HTTPS targets
-            │  alert service ──► optional SMTP (nodemailer)       │
+            │  alert outbox ──► AgentMail API (https://api.agentmail.to/v0)  │
             └─────────────────────────┬──────────────────────────┘
                                       │ Mongoose
                             ┌─────────▼─────────┐
@@ -76,7 +76,7 @@ Each module owns its routes, controller, service (business logic), Mongoose mode
 | `monitoring` | SSRF policy, HTTP/HTTPS checker, check persistence, snapshot updates, incident orchestration, scheduler |
 | `incidents` | List/filter, detail, idempotent acknowledge, manual resolve, automatic resolve helpers |
 | `analytics` | Overview, service breakdown and trend aggregations with UTC bucketing |
-| `alerts` | Alert preferences gating, SMTP sender boundary, dedupe, delivery log, status and test alert |
+| `alerts` | Preference gating, persistent outbox, AgentMail transport with bounded retries and idempotency, branded HTML/text templates, delivery log, status and test alert |
 | `health` | `/api/health` and `/api/v1/health` liveness probes with database state |
 
 ### Monitoring lifecycle
@@ -84,7 +84,7 @@ Each module owns its routes, controller, service (business logic), Mongoose mode
 1. A service is created with a validated URL, interval, timeout and slow threshold. Enabled services are due immediately; the scheduler claims due services atomically and advances `nextCheckAt`.
 2. Each probe opens a fresh connection, validates **every** DNS answer and every redirect target (max 3 hops) against the SSRF policy, reads only the status line and headers, and classifies the result: `up` (HTTP 200–399, fast), `degraded` (HTTP 200–399 but slower than the threshold), or `down` (anything else, with a safe message and stable `errorType`).
 3. A `down` result opens a new incident or increments the existing active incident's `failureCount`; a passing result (`up` or `degraded`) auto-resolves the active incident.
-4. Newly opened incidents and automatic recoveries attempt one email alert per incident/type, recorded with its real outcome (`sent`, `failed`, `skipped`). Manual resolution never sends a recovery email.
+4. Newly opened incidents and automatic recoveries persist one alert per incident/type in the persistent outbox and return without waiting for the email provider. A background worker delivers it through AgentMail with a timeout, bounded exponential-backoff retries and a deterministic `Idempotency-Key`; outcomes are recorded honestly as `queued`, `accepted`, `failed` or `skipped` (never `delivered` without provider delivery evidence). Manual resolution never sends a recovery email.
 5. The SPA reads all of this through typed API modules with TanStack Query caching, optimistic-free refresh/invalidate flows, and honest empty/error states.
 
 For the full route-by-route contract see [`docs/api/api-reference.md`](docs/api/api-reference.md).
@@ -94,7 +94,7 @@ For the full route-by-route contract see [`docs/api/api-reference.md`](docs/api/
 | Layer | Technology |
 | --- | --- |
 | Client | React 19, TypeScript 5.9, Vite 8, Tailwind CSS 4, shadcn-style Radix components, React Router 7, TanStack Query 5, React Hook Form 7 + Zod 4, Recharts 3, Lucide, Motion, Sonner |
-| Server | Node.js ≥ 22 (ESM), Express 5, TypeScript 5.9, Mongoose 9, MongoDB, Zod 4, JWT (`jsonwebtoken`), bcryptjs, Helmet, `express-rate-limit`, Pino, nodemailer, `ipaddr.js` |
+| Server | Node.js ≥ 22 (ESM), Express 5, TypeScript 5.9, Mongoose 9, MongoDB, Zod 4, JWT (`jsonwebtoken`), bcryptjs, Helmet, `express-rate-limit`, Pino, `ipaddr.js`, built-in `fetch` for AgentMail |
 | Testing | Vitest 5, Supertest, React Testing Library + jsdom + user-event, MongoDB Memory Server, Playwright 1.66 (Chromium) |
 | Tooling | npm workspaces, ESLint 10 (flat config, typescript-eslint), Prettier, `tsx`, `concurrently` |
 | Deployment config | Render Blueprint (`render.yaml`), Vercel static SPA + `/api/*` rewrite (`client/vercel.json`) |
@@ -200,8 +200,9 @@ The complete annotated template lives in [`.env.example`](.env.example). Key set
 | `MONITOR_ALLOWED_INTERVALS` | `30,60,300,900,1800,3600` | Allowed check intervals (seconds) |
 | `CHECK_RETENTION_DAYS` | `30` | TTL retention for raw check results |
 | `MONITOR_ALLOW_PRIVATE_TARGETS` | `false` | **Test-only escape hatch for loopback targets — never enable in production** |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | blank / `587` / `false` / — / — / `CloudPulse Alerts <alerts@example.com>` | Optional outbound email; with a blank `SMTP_HOST` alerts are honestly recorded as `skipped` |
-| `ALERT_EMAIL_ENABLED` | `true` | Master email kill switch |
+| `AGENTMAIL_API_KEY` | blank | **Server-only secret.** AgentMail API key sent only in the `Authorization` header to `https://api.agentmail.to/v0`; blank means alerts are honestly recorded as `skipped` |
+| `AGENTMAIL_INBOX_ID` | `cloudpulse@agentmail.to` | AgentMail inbox used as the sender |
+| `ALERT_EMAIL_ENABLED` | `true` | Master email kill switch; when `false`, alerts are recorded as `skipped` without contacting AgentMail |
 | `LOG_LEVEL` | `info` | Pino log level (`silent` in tests) |
 | `VITE_API_BASE_URL` | `/api/v1` | Client build-time API base |
 
@@ -226,21 +227,21 @@ Run from the repository root.
 
 ## Testing and quality
 
-Latest full validation — 2026-12-18 (Stage 11 final + AI-assisted engineering activities):
+Latest full validation — 2026-12-18 (AgentMail production email integration):
 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | ✅ server + client |
 | `npm run lint` | ✅ 0 problems |
-| `npm run test:server` | ✅ 15 files, 180 tests |
-| `npm run test:client` | ✅ 16 files, 76 tests |
+| `npm run test:server` | ✅ 15 files, 191 tests |
+| `npm run test:client` | ✅ 16 files, 77 tests |
 | `npm run build` | ✅ server `tsc` + client Vite build |
 | `npm run test:e2e` | ✅ 2 Playwright tests (Chromium) |
-| `npm audit` | ✅ 0 vulnerabilities (last checked Stage 09; dependencies unchanged since) |
+| `npm audit` | ✅ 0 vulnerabilities |
 
-- **Server (180 tests / 15 files):** unit tests for the SSRF policy, checker (real loopback server + nock), incident index races, rate limiters, SMTP sender boundary and Pino redaction; integration tests against the real Express app and Mongoose models for health, auth, users, services, monitoring, incidents, analytics, alerts and security. The two tests added on top of the Stage 11 baseline (178) are login-path refresh-replay and active-session-cap regressions from the AI-assisted bug investigation.
-- **Client (76 tests / 16 files):** every page, route guards/path safety, error boundary and 404, auth context, the API client (CSRF bootstrap, single-flight refresh, structured errors), and UI primitives.
-- **E2E (2 Playwright tests):** full journey — register, add a service, check a real local target, open/acknowledge/resolve/reopen incidents, review history and analytics, verify the honest `skipped` test-alert state, sign out/in, session refresh after clearing `cp_access`, 404 handling and unauthenticated deep-link protection — against a built API + built SPA + in-memory MongoDB + controllable target (`scripts/e2e-stack.mjs`). No Atlas, real SMTP or developer `.env` is used.
+- **Server (191 tests / 15 files):** unit tests for the SSRF policy, checker (real loopback server + nock), incident index races, rate limiters, AgentMail sender/transport boundary (mocked provider success, skip states, invalid recipient, unauthorized/forbidden, rate limits, send limits, outage/5xx retries, timeout/network retries, idempotency header, no credential/raw-error leakage) and Pino redaction; integration tests against the real Express app and Mongoose models for health, auth, users, services, monitoring, incidents, analytics, alerts (outbox queuing, background acceptance, resume/lease reclamation, duplicate prevention, service down/recovery, manual test outcomes, delivery status never fabricated as `delivered`) and security. The suite includes the Stage 12 login-path refresh-replay and active-session-cap regression tests.
+- **Client (77 tests / 16 files):** every page, route guards/path safety, error boundary and 404, auth context, the API client (CSRF bootstrap, single-flight refresh, structured errors), UI primitives, and the Alert settings page with AgentMail readiness, test-email outcomes and honest `queued`/`accepted`/`delivered`/`skipped`/`failed` status badges.
+- **E2E (2 Playwright tests):** full journey — register, add a service, check a real local target, open/acknowledge/resolve/reopen incidents, review history and analytics, verify the honest `skipped` test-alert state without an AgentMail key, sign out/in, session refresh after clearing `cp_access`, 404 handling and unauthenticated deep-link protection — against a built API + built SPA + in-memory MongoDB + controllable target (`scripts/e2e-stack.mjs`). No Atlas, real AgentMail key or developer `.env` is used.
 
 Details, per-file coverage and the bugs caught while building the E2E stack are in [`docs/testing/testing-strategy.md`](docs/testing/testing-strategy.md).
 
@@ -260,10 +261,10 @@ Five structured activities were carried out against this repository with **OpenC
 
 Deployment configuration and the step-by-step runbook are in [`docs/deployment/deployment-guide.md`](docs/deployment/deployment-guide.md).
 
-- **API on Render** — [`render.yaml`](render.yaml) Blueprint (`cloudpulse-api`, Node 22, health check `/api/health`, generated JWT secrets, secret prompts for `MONGODB_URI`, `CLIENT_ORIGIN`, `SMTP_*`, `TRUST_PROXY_HOPS=2`, production cookie/monitor/rate-limit settings).
+- **API on Render** — [`render.yaml`](render.yaml) Blueprint (`cloudpulse-api`, Node 22, health check `/api/health`, generated JWT secrets, secret prompts for `MONGODB_URI`, `CLIENT_ORIGIN`, `AGENTMAIL_API_KEY`, `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to`, `TRUST_PROXY_HOPS=2`, production cookie/monitor/rate-limit settings).
 - **SPA on Vercel** — [`client/vercel.json`](client/vercel.json) with root directory `client`: `/api/:path*` rewrite to the Render API, SPA fallback to `/index.html`, and baseline response headers. Cookies stay first-party through the rewrite.
 - **Verified locally:** a production-mode boot (`NODE_ENV=production`) against an ephemeral MongoDB confirmed health `200`, `Secure` cookies, CORS/CSRF rejection paths, safe error envelopes, `render.yaml` parsing and `vercel.json` validity.
-- **Not verified:** no live Render, Vercel or SMTP deployment has been executed — this environment has no cloud credentials. The rewrite target `https://cloudpulse-api.onrender.com` in `client/vercel.json` is a placeholder that must match the actual Render hostname, and Vercel preview origins must be added to `CLIENT_ORIGIN` if used. Render's free plan sleeps after inactivity, which pauses the in-process monitoring scheduler; use an always-on instance for real monitoring and a single instance (the scheduler claim is atomic, but rate limits and in-flight dedupe are in-process).
+- **Not verified:** no live Render, Vercel or AgentMail deployment/send has been executed — this environment has no cloud credentials and no `AGENTMAIL_API_KEY`, so no genuine email has been sent and actual inbox receipt is unconfirmed. The rewrite target `https://cloudpulse-api.onrender.com` in `client/vercel.json` is a placeholder that must match the actual Render hostname, and Vercel preview origins must be added to `CLIENT_ORIGIN` if used. Render's free plan sleeps after inactivity, which pauses the in-process monitoring scheduler; use an always-on instance for real monitoring and a single instance (the scheduler claim is atomic, but rate limits and in-flight dedupe are in-process).
 
 ## Security highlights
 
@@ -271,8 +272,8 @@ Deployment configuration and the step-by-step runbook are in [`docs/deployment/d
 - Tokens live only in `HttpOnly` cookies; CSRF uses a double-submit token plus exact `Origin` allowlist; CORS is allowlisted with credentials.
 - Rate limiting on `/api/v1`, authentication endpoints, manual checks and test alerts; Helmet security headers; 100 KB JSON limit; strict Zod objects; generic production errors.
 - SSRF-safe monitoring: scheme/credential checks, blocked hostnames, globally-routable-unicast IP validation at URL time **and** at DNS lookup time, redirect re-validation (max 3 hops), and no response bodies downloaded.
-- Pino redacts cookies, `Authorization`, CSRF headers, passwords and tokens; `.env` and `atlas-credentials.env` are git-ignored and `.env.example` contains placeholders only.
-- Residual risks (no email verification/password reset, in-memory rate-limit store, in-process single-instance scheduler, Chromium-only E2E, unverified live SMTP, Atlas development access `0.0.0.0/0`) are listed honestly in [`docs/security/security-review.md`](docs/security/security-review.md).
+- Pino redacts cookies, `Authorization`, CSRF headers, passwords, tokens, `AGENTMAIL_API_KEY` and other API keys; the AgentMail key is sent only in the `Authorization` header to the fixed official endpoint, never logged, returned by the API, rendered in the SPA, or committed. `.env` and `atlas-credentials.env` are git-ignored and `.env.example` contains placeholders only.
+- Residual risks (no email verification/password reset, in-memory rate-limit store, in-process single-instance scheduler, Chromium-only E2E, unverified live AgentMail send/inbox delivery, Atlas development access `0.0.0.0/0`) are listed honestly in [`docs/security/security-review.md`](docs/security/security-review.md).
 
 ## Code0 (CodeZero) assessment activities
 
@@ -282,8 +283,9 @@ The five assessment activities are prepared in [`docs/code0/`](docs/code0/README
 
 ## Known limitations
 
-- Email delivery is only verified through the honest `skipped` path end-to-end and the `sent`/`failed` paths with an injected fake transport; real SMTP has not been exercised.
-- The scheduler runs inside the API process. It is designed for a single instance (atomic claim prevents duplicate probes, but in-flight dedupe and rate limiting are in process).
+- Email delivery is verified through mocked AgentMail transport tests and the honest `skipped` path end-to-end; no `AGENTMAIL_API_KEY` exists in this environment, so no genuine email was sent and actual inbox receipt is unverified. `delivered` is reserved for future AgentMail `message.delivered` webhook evidence and is never set from a send response.
+- Legacy alerts stored before this integration with the old `sent` status are not migrated to `accepted`.
+- The scheduler runs inside the API process. It is designed for a single instance (atomic claim prevents duplicate probes, but in-flight dedupe and rate limiting are in process). The alert outbox uses database leases, a startup resume and a 30 s sweep, but was not load-tested across multiple instances.
 - No password reset, email verification or step-up authentication for email changes.
 - Automated browser tests run on Chromium only; responsive layout is covered by component/CSS inspection, not a mobile E2E project.
 - No live cloud deployment has been executed in this environment (configuration and runbook are ready).

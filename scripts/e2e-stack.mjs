@@ -6,7 +6,7 @@
  *                                        |
  *                         controllable target server (127.0.0.1:5099)
  *
- * Nothing here touches Atlas, real SMTP servers or the developer's `.env` secrets:
+ * Nothing here touches Atlas, real AgentMail delivery or the developer's `.env` secrets:
  * every credential is generated in memory for this process tree only.
  *
  * Prerequisites: `npm run build` (server/dist/server.js and client/dist/index.html).
@@ -242,9 +242,8 @@ async function main() {
         MONITOR_TICK_MS: '1000',
         MONITOR_ALLOW_PRIVATE_TARGETS: 'true',
         MONITOR_ALLOWED_INTERVALS: '60,300,900,1800,3600',
-        SMTP_HOST: '',
-        SMTP_USER: '',
-        SMTP_PASS: '',
+        AGENTMAIL_API_KEY: '',
+        AGENTMAIL_INBOX_ID: 'cloudpulse@agentmail.to',
         ALERT_EMAIL_ENABLED: 'true',
         LOG_LEVEL: 'warn',
       },

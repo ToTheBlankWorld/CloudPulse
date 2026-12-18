@@ -2,7 +2,9 @@
 
 > Updated after every stage. This file is the source of truth for resuming work.
 
-## Current stage: 11 — Documentation & final delivery (complete — project delivered; external items pending credentials/human listed in Stage 11 notes)
+## Current stage: 13 — AgentMail production email integration (complete; real inbox verification pending `AGENTMAIL_API_KEY`)
+
+> Note: Stage 12 is used below for the earlier OpenCode AI-assisted engineering activities, so the AgentMail integration is recorded as Stage 13.
 
 ### Stage history
 
@@ -20,6 +22,8 @@
 | 09 — Code0 assessment activities | ⚠️ Playbooks delivered; genuine Code0 runs pending human | `01485d7` | ✅ origin/main | `docs/code0/` five playbooks + independent equivalents + evidence folder; Code0 v2.3.4 installed but no GUI/provider/CLI, so no Code0 output is claimed; backslash open-redirect hardening + test |
 | 10 — Deployment | ✅ Config + runbook complete; live deploy pending credentials | `3583a90` | ✅ origin/main | `render.yaml` Blueprint, `client/vercel.json` rewrite/SPA config, configurable `TRUST_PROXY_HOPS` proxy trust, `docs/deployment/deployment-guide.md`; local production-mode smoke test passed; no real Render/Vercel deploy |
 | 11 — Documentation & final delivery | ✅ Completed | `b0e1efe` | ✅ origin/main | Final README with 12 real screenshots, `docs/api/api-reference.md`, `server/src/scripts/seed.ts` + verification, `scripts/capture-screenshots.mjs`, testing-strategy update; final validation passed (typecheck, lint, 178 server + 76 client tests, build, 2/2 E2E); no Code0 output or live deployment claimed |
+| 12 — AI-assisted engineering activities (OpenCode) | ✅ Completed | `2ce4e11` | ✅ origin/main | Architecture review, monitoring trace, backend review, bug investigation/fix (`55b3745`), test gap analysis; honest OpenCode attribution (no Code0 output claimed) |
+| 13 — AgentMail production email integration | ✅ Implemented & tested; real inbox verification pending `AGENTMAIL_API_KEY` | see `git log --oneline` | ✅ origin/main | Replaced skipped SMTP path with official AgentMail API transport, persistent MongoDB outbox with leases/retries/idempotency, honest `queued/accepted/delivered/failed/skipped` statuses, branded templates, UI updates, 191 server + 77 client + 2 E2E passing; no real email sent or inbox receipt verified (key absent) |
 
 ### Stage 03 — Service Management
 
@@ -212,3 +216,34 @@
 - **Docs updated:** root `README.md` (test counts, AI-assisted engineering section, accurate OpenCode/Code0 attribution, documentation index), `docs/testing/testing-strategy.md` (counts and regression notes), this status file.
 - **Remaining limitations:** recommendations other than the fixed defect were not implemented; test gap items were not implemented beyond the two auth regressions; live SMTP, live Render/Vercel deployment, Atlas seeding, non-Chromium browsers and load/soak remain unverified (unchanged from Stage 11). Genuine Code0 execution remains pending human action as recorded in Stage 09.
 - **Final status:** Stages 00–12 complete. The CloudPulse repository is a complete, tested, documented MERN application with deployment configuration, a reproducible screenshot pipeline, the AI-assisted engineering reports in `docs/engineering/`, and an honest record of what has and has not been verified externally.
+
+### Stage 13 — AgentMail Production Email Integration
+
+- **Status:** ✅ Implemented and validated locally on 2026-12-18; real AgentMail delivery and inbox receipt **not verified** because `AGENTMAIL_API_KEY` is absent from this environment. This supersedes the Stage 07 SMTP sender.
+- **Configuration (`server/src/config/env.ts`, `.env.example`, `render.yaml`):**
+  - Replaced all SMTP settings with `AGENTMAIL_API_KEY` (server-only secret, default blank), `AGENTMAIL_INBOX_ID` (default `cloudpulse@agentmail.to`) and `ALERT_EMAIL_ENABLED`. `.env.example` contains placeholders only; local `.env` was never read, printed or modified. `render.yaml` prompts `AGENTMAIL_API_KEY` via `sync: false` and sets `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to`; `ALERT_EMAIL_ENABLED=true`.
+- **AgentMail transport (`server/src/modules/alerts/agentmail.transport.ts`, new):**
+  - Official documented API only: `POST https://api.agentmail.to/v0/inboxes/{inbox_id}/messages/send` with JSON `{ to: [recipient], subject, text, html }`. Base URL is fixed in code; key is sent only in `Authorization: Bearer …` and never logged/returned/stored in alerts.
+  - 8 s timeout via `AbortController`; max 3 attempts with exponential backoff from 500 ms capped at 4 s (honours short `Retry-After` up to cap). Retries network/timeout/5xx/short-429; never retries 400/401/403/404/409/422 or invalid responses. 429 send-limit/quota or long `Retry-After` (> 60 s) is classified `SEND_LIMIT_REACHED` and not retried.
+  - Supports `Idempotency-Key`; classifies failures into safe codes (`INVALID_RECIPIENT`, `INVALID_REQUEST`, `UNAUTHORIZED`, `FORBIDDEN`, `MESSAGE_REJECTED`, `INBOX_NOT_FOUND`, `CONFLICT`, `RATE_LIMITED`, `SEND_LIMIT_REACHED`, `PROVIDER_UNAVAILABLE`, `TIMEOUT`, `NETWORK_ERROR`, `INVALID_RESPONSE`, `UNKNOWN`) with safe human detail. Raw provider bodies are never persisted or returned.
+  - HTTP 200 `{ message_id, thread_id }` is treated as **provider acceptance only** (`accepted`), never `delivered`.
+- **Sender boundary (`server/src/modules/alerts/email.sender.ts`):** `agentMailSkipReason` returns honest reasons for `ALERT_EMAIL_ENABLED=false`, missing/malformed `AGENTMAIL_API_KEY`, or missing `AGENTMAIL_INBOX_ID`; unconfigured sender resolves `skipped` (`provider: 'none'`) without contacting AgentMail. Configured sender uses `agentmail` provider and maps transport results to `accepted`/`failed`; `setEmailSender`/`resetEmailSender` test seam preserved. Removed `nodemailer` and `@types/nodemailer`; lockfile updated.
+- **Alert model & outbox (`alert.model.ts`, `alerts.service.ts`, `server.ts`):**
+  - Statuses `queued | accepted | delivered | failed | skipped`; removed `sent`/`sentAt`; added `errorCode`, `attemptCount`, `providerMessageId`, `providerThreadId`, `acceptedAt`, `deliveredAt`, `lockedUntil`, persisted `textBody`/`htmlBody` (not exposed in DTO), outbox index `{ status, lockedUntil, createdAt }`. `delivered`/`deliveredAt` are reserved for future `message.delivered` webhook evidence and never set by send.
+  - Incident down/recovery alerts persist a `queued` outbox row and schedule background delivery without waiting for AgentMail; test alerts wait for the provider outcome and return honest `accepted`/`failed`/`skipped`. Dedupe via unique partial `dedupeKey` index; outbox claim via atomic `findOneAndUpdate` with 60 s lease, in-process in-flight dedupe, expired-lease reclamation, deterministic `Idempotency-Key=cloudpulse-alert-<alertId>`, startup resume (`resumeQueuedAlerts`), 30 s sweeper, graceful shutdown stops sweeper and drains up to 5 s. Monitoring/check processing never waits on email.
+  - Email templates: branded HTML (dark CloudPulse header, escaped fields, inline CSS) and plain text with service, incident context, current status, severity (`High` for down, `Informational` for recovery/test), failure reason/duration, HTTP status and response time only when recorded on the service, event timestamp, dashboard/incidents links; no fabricated metrics.
+  - `GET /alerts/status` reports `provider: 'agentmail' | 'none'` and honest skip reason; `GET /alerts` filters new statuses; `POST /alerts/test` returns real outcome. Legacy rows with `sent` are not migrated.
+- **Frontend:** updated `AlertRecord`/`AlertDeliveryStatus` types, `AlertStatusBadge` for all five statuses with honest titles, and `AlertSettingsPage` for AgentMail ready/Not configured state, delivery-semantics copy, test-email accepted/delivered/queued/skipped/failed toasts, and explanatory delivery-log note. Existing design system preserved.
+- **Tests:**
+  - `server/tests/unit/emailSender.test.ts` rewritten with mocked `fetch`: success/fixed endpoint/Authorization header/no key leak, skip states, 400 invalid recipient, 401 unauthorized, 403/404/409/422/invalid response, transient 429 retry/backoff, send-limit 429 no retry, 503 outage retry then recovery, exhausted outage, timeout/network retries, no retry for auth/validation, idempotency header, safe structured errors.
+  - `server/tests/integration/alerts.test.ts` rewritten: unconfigured skipped, accepted down/recovery with telemetry + dedupe, non-blocking queued → accepted, preferences/custom recipient, manual resolve vs reopen, test accepted/failed/skipped, failed-delivery isolation/no leakage, outbox resume active-lease skip/expired-lease reclaim/deterministic key, `delivered` never fabricated, filters/pagination/cascade/isolation.
+  - `client/src/features/settings/AlertSettingsPage.test.tsx` updated for AgentMail strings/statuses plus queued/accepted/delivered distinction (13 tests).
+  - E2E stack supplies blank `AGENTMAIL_API_KEY` and asserts honest `Not configured` / `Skipped` with missing-key reason.
+- **Docs updated:** `README.md`, `docs/api/api-reference.md`, `docs/deployment/deployment-guide.md`, `docs/testing/testing-strategy.md`, `docs/security/security-review.md`, this status file (architecture, env, lifecycle/outbox, retries/error classification, status semantics, verified test coverage, acceptance-vs-delivery limitation, unverified real send/inbox).
+- **Verification (real runs, 2026-12-18):** `npm run typecheck` ✅; `npm run lint` ✅ 0 problems; `npm run test:server` ✅ 15 files / **191 tests**; `npm run test:client` ✅ 16 files / **77 tests**; `npm run build` ✅; `npm run test:e2e` ✅ 2/2 Chromium; `npm audit` ✅ 0 vulnerabilities.
+- **Commit:** see `git log --oneline` (`feat(notifications): integrate AgentMail email delivery`).
+- **Blockers / notes:**
+  - **No genuine AgentMail email was sent and actual inbox receipt is unverified**: `AGENTMAIL_API_KEY` is not present in any accessible environment location, so the real inbox was not inspected and no live send was attempted. Setting `AGENTMAIL_API_KEY` in Render remains a deployment action; then run a test email, verify actual receipt in the destination mailbox and/or inspect the AgentMail inbox through the official API, and confirm down/recovery emails.
+  - No provider delivery evidence is available from the send API; `delivered` will remain unset until AgentMail `message.delivered` webhook ingestion is added and verified. `accepted` must not be read as confirmed inbox delivery.
+  - Live Render/Vercel deployment remains unverified. Legacy alerts with old `sent` status are not migrated.
+- **Next stage:** deployment with credentials + real AgentMail verification and optional webhook ingestion for confirmed delivery.

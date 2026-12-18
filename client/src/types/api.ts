@@ -162,7 +162,7 @@ export interface AnalyticsServices {
 }
 
 export type AlertType = 'down' | 'recovery' | 'test';
-export type AlertStatus = 'sent' | 'failed' | 'skipped';
+export type AlertStatus = 'queued' | 'accepted' | 'delivered' | 'failed' | 'skipped';
 
 export interface AlertRecord {
   id: string;
@@ -176,14 +176,18 @@ export interface AlertRecord {
   status: AlertStatus;
   provider: string;
   detail: string | null;
-  sentAt: string | null;
+  errorCode: string | null;
+  attemptCount: number;
+  providerMessageId: string | null;
+  acceptedAt: string | null;
+  deliveredAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
 
 export interface AlertDeliveryStatus {
   configured: boolean;
-  provider: 'smtp' | 'none';
+  provider: 'agentmail' | 'none';
   alertsEnabled: boolean;
   skipReason: string | null;
 }

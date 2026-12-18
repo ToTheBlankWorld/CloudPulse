@@ -3,14 +3,17 @@ import { Schema, model, type HydratedDocument, type InferSchemaType, type Types 
 export const ALERT_TYPES = ['down', 'recovery', 'test'] as const;
 export type AlertType = (typeof ALERT_TYPES)[number];
 
-export const ALERT_STATUSES = ['sent', 'failed', 'skipped'] as const;
+export const ALERT_STATUSES = ['queued', 'accepted', 'delivered', 'failed', 'skipped'] as const;
 export type AlertStatus = (typeof ALERT_STATUSES)[number];
 
 export const ALERT_CHANNELS = ['email'] as const;
 export type AlertChannel = (typeof ALERT_CHANNELS)[number];
 
-/** Reason recorded on alerts that were never handed to an email provider. */
-export const PENDING_DELIVERY_DETAIL = 'Delivery has not completed.';
+/** Detail recorded while an alert is waiting in the persistent outbox. */
+export const PENDING_DELIVERY_DETAIL = 'Alert is queued for AgentMail delivery.';
+
+/** How long a worker owns a queued alert before another worker may reclaim it. */
+export const ALERT_PROCESSING_LEASE_MS = 60_000;
 
 const alertSchema = new Schema(
   {
@@ -22,11 +25,23 @@ const alertSchema = new Schema(
     channel: { type: String, enum: ALERT_CHANNELS, required: true, default: 'email' },
     recipient: { type: String, required: true, lowercase: true, trim: true },
     subject: { type: String, required: true },
+    /** Rendered bodies persisted so the outbox can deliver after a restart. Not exposed in the API. */
+    textBody: { type: String, default: '' },
+    htmlBody: { type: String, default: '' },
 
     status: { type: String, enum: ALERT_STATUSES, required: true },
     provider: { type: String, required: true },
     detail: { type: String, default: null },
-    sentAt: { type: Date, default: null },
+    errorCode: { type: String, default: null },
+    attemptCount: { type: Number, default: 0 },
+    providerMessageId: { type: String, default: null },
+    providerThreadId: { type: String, default: null },
+    /** When AgentMail accepted the message. Acceptance is not proof of inbox delivery. */
+    acceptedAt: { type: Date, default: null },
+    /** Reserved for provider delivery evidence (AgentMail webhook `message.delivered`). */
+    deliveredAt: { type: Date, default: null },
+    /** Worker lease for queued alerts; expired leases are reclaimed safely. */
+    lockedUntil: { type: Date, default: null },
 
     /**
      * Set for incident alerts (`<incidentId>:<type>`) and null for test alerts.
@@ -43,6 +58,8 @@ const alertSchema = new Schema(
 // Delivery log per owner, newest first.
 alertSchema.index({ owner: 1, createdAt: -1 });
 alertSchema.index({ owner: 1, status: 1, createdAt: -1 });
+// Outbox scans: queued alerts waiting for a worker or with an expired lease.
+alertSchema.index({ status: 1, lockedUntil: 1, createdAt: 1 });
 alertSchema.index(
   { dedupeKey: 1 },
   {
@@ -70,7 +87,11 @@ export interface AlertDto {
   status: AlertStatus;
   provider: string;
   detail: string | null;
-  sentAt: string | null;
+  errorCode: string | null;
+  attemptCount: number;
+  providerMessageId: string | null;
+  acceptedAt: string | null;
+  deliveredAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -78,6 +99,10 @@ export interface AlertDto {
 function refId(value: unknown): string | null {
   if (!value) return null;
   return String(value);
+}
+
+function iso(value: Date | null | undefined): string | null {
+  return value ? value.toISOString() : null;
 }
 
 export function toAlertDto(alert: AlertDocument, serviceName?: string | null): AlertDto {
@@ -94,7 +119,11 @@ export function toAlertDto(alert: AlertDocument, serviceName?: string | null): A
     status: alert.status as AlertStatus,
     provider: alert.provider,
     detail: alert.detail ?? null,
-    sentAt: alert.sentAt ? alert.sentAt.toISOString() : null,
+    errorCode: alert.errorCode ?? null,
+    attemptCount: alert.attemptCount ?? 0,
+    providerMessageId: alert.providerMessageId ?? null,
+    acceptedAt: iso(alert.acceptedAt),
+    deliveredAt: iso(alert.deliveredAt),
     createdAt: alert.createdAt.toISOString(),
     updatedAt: alert.updatedAt.toISOString(),
   };

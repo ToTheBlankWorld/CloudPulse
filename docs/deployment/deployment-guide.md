@@ -1,6 +1,6 @@
 # CloudPulse — Deployment Guide
 
-> **Honest status (Stage 10, 2026-12-18):** deployment configuration and this runbook are complete and validated locally, but **no cloud deployment has been executed** — this environment has no Render or Vercel credentials. The backend was booted in local production mode (`NODE_ENV=production`) against an ephemeral MongoDB and the production-only behaviours were verified (see [Local production-mode verification](#local-production-mode-verification)).
+> **Honest status (updated after AgentMail integration, 2026-12-18):** deployment configuration and this runbook are complete and validated locally, but **no cloud deployment has been executed** — this environment has no Render or Vercel credentials and no `AGENTMAIL_API_KEY`. The backend was booted in local production mode (`NODE_ENV=production`) against an ephemeral MongoDB and the production-only behaviours were verified (see [Local production-mode verification](#local-production-mode-verification)). AgentMail delivery is implemented and covered with mocked provider tests, but **no genuine email has been sent and actual inbox receipt is unverified**.
 
 ## Topology
 
@@ -13,7 +13,8 @@ Browser (https://<vercel-app>.vercel.app)
                                                          ▼
                                     Render web service "cloudpulse-api" (Node 22, Express 5)
                                                          │  ├── background monitor scheduler (in-process)
-                                                         │  └── optional SMTP (nodemailer)
+                                                         │  ├── persistent alert outbox worker (MongoDB leases)
+                                                         │  └── AgentMail HTTPS API (api.agentmail.to)
                                                          ▼
                                               MongoDB Atlas cluster0 (database `cloudpulse`)
 ```
@@ -28,9 +29,9 @@ Why the Vercel rewrite instead of pointing the SPA directly at Render:
 
 | File | Purpose |
 | --- | --- |
-| `render.yaml` | Render Blueprint for the API web service: Node 22, build/start commands, `/api/health` check, all non-secret env vars, `generateValue` for the two JWT secrets, `sync: false` prompts for `MONGODB_URI`, `CLIENT_ORIGIN` and `SMTP_*` |
+| `render.yaml` | Render Blueprint for the API web service: Node 22, build/start commands, `/api/health` check, all non-secret env vars, `generateValue` for the two JWT secrets, `sync: false` prompts for `MONGODB_URI`, `CLIENT_ORIGIN` and `AGENTMAIL_API_KEY`, fixed `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to` |
 | `client/vercel.json` | Vercel config for the SPA project when Root Directory is `client`: workspace install, Vite build, `/api/*` rewrite to the Render service, SPA fallback, baseline response headers |
-| `.env.example` | Local environment template (placeholders only); now documents `TRUST_PROXY_HOPS` |
+| `.env.example` | Local environment template (placeholders only); documents `TRUST_PROXY_HOPS` and the AgentMail variables (`AGENTMAIL_API_KEY` blank, `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to`, `ALERT_EMAIL_ENABLED=true`) |
 | `server/src/config/env.ts`, `server/src/app.ts` | `TRUST_PROXY_HOPS` env setting (default `1` in production, `0` elsewhere) replacing the hard-coded production `trust proxy` value |
 
 ## Prerequisites
@@ -39,7 +40,7 @@ Why the Vercel rewrite instead of pointing the SPA directly at Render:
 2. MongoDB Atlas cluster (`cluster0.gjftomx.mongodb.net`) and database `cloudpulse`.
 3. A Render account connected to GitHub (Blueprint support).
 4. A Vercel account connected to GitHub.
-5. Optional: SMTP credentials (e.g. a Resend/Brevo/SendGrid/Google Workspace SMTP app password) for real email alerts. Without them alerts are recorded as `skipped` and the UI says **Not configured** — nothing is faked.
+5. Optional: AgentMail API key for the existing `cloudpulse@agentmail.to` inbox, supplied **only as the Render `AGENTMAIL_API_KEY` secret** (never committed, pasted into chat/screenshots, or exposed to the SPA). Without it alerts are recorded as `skipped` and the UI says **Not configured** — nothing is faked.
 
 ## Step 1 — Prepare Atlas
 
@@ -58,7 +59,7 @@ Why the Vercel rewrite instead of pointing the SPA directly at Render:
 2. Render reads `render.yaml` and shows the `cloudpulse-api` web service. Fill the prompted (`sync: false`) values:
    - `MONGODB_URI` — the Atlas connection string from Step 1.
    - `CLIENT_ORIGIN` — the Vercel production URL from Step 3 (you can enter a placeholder such as `https://cloudpulse.vercel.app` now and update it after the Vercel deploy; the API only needs the exact origin once the SPA is live).
-   - `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` — leave empty if you do not have SMTP yet. With an empty `SMTP_HOST` the alert page honestly reports **Not configured**.
+   - `AGENTMAIL_API_KEY` — the AgentMail API key for the `cloudpulse@agentmail.to` inbox. Leave it empty if you do not have the key yet; the alert page honestly reports **Not configured** and records `skipped` alerts. Enter real values only in the Render Dashboard, never in Git or docs.
 3. Apply the Blueprint. Render generates two distinct base64 256-bit values for `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET`.
 4. Wait for the first deploy to become live. Note the service URL, expected to be `https://cloudpulse-api.onrender.com`. If Render assigned a different hostname (name collision or suffix), update the destination in `client/vercel.json` before deploying the frontend (Step 3).
 5. Verify: `curl -sS https://cloudpulse-api.onrender.com/api/health` should return `{"status":"ok","service":"cloudpulse-api",...,"database":"connected",...}`.
@@ -103,9 +104,9 @@ If you prefer not to use the Blueprint, create **New → Web Service** with:
 | `MONITOR_ALLOWED_INTERVALS` | `30,60,300,900,1800,3600` | Intervals offered by the UI |
 | `CHECK_RETENTION_DAYS` | `30` | TTL index on raw check results |
 | `MONITOR_ALLOW_PRIVATE_TARGETS` | `false` | **Never set `true` in production** — it disables the SSRF private-IP policy |
-| `ALERT_EMAIL_ENABLED` | `true` | Master kill switch; delivery still requires `SMTP_HOST` + `SMTP_FROM` |
-| `SMTP_HOST` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | *(secret prompts, optional)* | Leave empty to keep alerts honestly `skipped` |
-| `SMTP_PORT` / `SMTP_SECURE` | `587` / `false` | Use `465` / `true` for implicit-TLS SMTP |
+| `ALERT_EMAIL_ENABLED` | `true` | Master kill switch; delivery still requires `AGENTMAIL_API_KEY` and `AGENTMAIL_INBOX_ID` |
+| `AGENTMAIL_API_KEY` | *(secret prompt, optional)* | Server-only AgentMail API key (`sync: false`). Never exposed to the browser or logs; leave empty for honest `skipped` alerts |
+| `AGENTMAIL_INBOX_ID` | `cloudpulse@agentmail.to` | AgentMail sending inbox |
 | `LOG_LEVEL` | `info` | Pino JSON logs; secrets, cookies and tokens are redacted |
 
 `COOKIE_DOMAIN` is intentionally **not** set. Because the SPA and API share the Vercel origin through the rewrite, cookies must stay host-only on that origin. Setting a domain such as `.onrender.com` would break cookie storage.
@@ -142,15 +143,17 @@ Express uses `trust proxy` to decide which `X-Forwarded-For` entry is the client
 - If you change the topology (custom domain direct to Render, or no Vercel rewrite), set the hop count to the actual number of proxies in front of Express. Setting it **higher** than the real hop count is unsafe: clients can then spoof `X-Forwarded-For` entries and evade IP-based rate limits.
 - To verify after deploying: watch the Render logs while opening the app (`req.ip`/rate-limit keys appear in the 429 responses' behaviour) or temporarily lower `API_RATE_LIMIT_MAX` for a test: if one browser hitting the limit does not lock out other clients, the client IP is being resolved correctly. If all users share one bucket, the hop count is one too low.
 
-## Step 4 — Optional SMTP for alert emails
+## Step 4 — AgentMail for alert emails
 
-1. In Render, set `SMTP_HOST`, `SMTP_PORT` (`587` with `SMTP_SECURE=false` or `465` with `SMTP_SECURE=true`), `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` (a sender address the provider verifies) and keep `ALERT_EMAIL_ENABLED=true`. Redeploy.
-2. Sign in to the deployed app → **Alert settings**. The **Email delivery** card should now show **SMTP ready** (`Provider: smtp`).
-3. Click **Send test email** and confirm:
-   - the delivery log gains a `Test` row with `Sent`;
-   - the email arrives at the account address (or the custom alert address saved in preferences).
-4. Trigger a real down/recovery by pausing or pointing a service at an unreachable URL to confirm the `Down` and `Recovery` emails and their dedupe (one down + one recovery per incident; manual resolution sends no recovery email).
-5. Without SMTP values the same button still works honestly: the row is recorded as `Skipped` with the server's reason (`SMTP is not configured`), and the status card shows **Not configured** / `Provider: none`.
+1. In Render, set `AGENTMAIL_API_KEY` to the real key for the existing `cloudpulse@agentmail.to` inbox, keep `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to` and `ALERT_EMAIL_ENABLED=true`. The key is stored as a Render secret (`sync: false`) and sent only in the `Authorization: Bearer …` header to `https://api.agentmail.to/v0`. Never commit it, paste it into logs, screenshots, docs or a chat, or expose it through a `VITE_*` variable. Redeploy.
+2. Sign in to the deployed app → **Alert settings**. The **Email delivery** card should now show **AgentMail ready** (`Provider: AgentMail`). The card states that provider acceptance is not confirmed inbox delivery.
+3. Click **Send test email**. The request now waits for the provider outcome and returns one of:
+   - `Accepted` — AgentMail returned HTTP 200 with a `message_id`; the toast says accepted for delivery and explicitly notes inbox delivery is not yet confirmed. `deliveredAt` stays null.
+   - `Failed` — a safe `errorCode`/detail is recorded (invalid recipient, auth/forbidden, inbox missing, send limit, or retries exhausted for timeout/network/5xx/rate limit). Raw provider bodies and credentials are never persisted or returned.
+   - `Skipped` — no provider was contacted (for example the API key is missing or alerts are disabled).
+4. Verify actual receipt independently: inspect the destination mailbox and/or the AgentMail inbox through the official API (do not delete/archive/reply without authorization). A log row marked `Accepted` is **not** proof of inbox delivery; `Delivered` only appears if provider delivery evidence (`message.delivered` webhook) is ingested, which is not implemented yet.
+5. Trigger a real down/recovery by pausing or pointing a service at an unreachable URL to confirm the `Down` and `Recovery` emails, their content (service/incident/status, HTTP status/response time when available, event time, severity, dashboard link), and their dedupe (one down + one recovery per incident; manual resolution sends no recovery email). Incident alerts are persisted as `queued` and delivered in the background with timeout, 3 attempts max, exponential backoff and a deterministic `Idempotency-Key`, so monitoring never waits on AgentMail.
+6. Without `AGENTMAIL_API_KEY` the same button still works honestly: the row is recorded as `Skipped` with the server's reason (`AGENTMAIL_API_KEY is missing`), and the status card shows **Not configured** / `Provider: none`.
 
 ## Step 5 — Post-deploy verification checklist
 
@@ -187,7 +190,7 @@ Manual browser pass:
 - [ ] Add a service pointing at an unreachable public host (for example `https://nonexistent.invalid`); a `Down` check opens an incident; Incidents → Acknowledge → Resolve works; recovery auto-resolves.
 - [ ] Analytics shows real numbers for the 24h / 7d / 30d ranges (not placeholders).
 - [ ] Reload the page: the session persists (cookie refresh). Sign out: redirected to `/login`; visiting `/services` redirects to `/login`; signing in returns to `/services`.
-- [ ] Alert settings shows the real SMTP status; **Send test email** records the real outcome.
+- [ ] Alert settings shows the real AgentMail status; **Send test email** records the real outcome (`Accepted` is not inbox delivery); verify actual receipt in the destination mailbox/AgentMail inbox; check an incident email is queued and then accepted or failed honestly.
 - [ ] DevTools → Application → Cookies: `cp_access` (HttpOnly, Lax, 15 min), `cp_refresh` (HttpOnly, Strict, `/api/v1/auth`, 7 days), `cp_csrf` (readable, Lax). No tokens are present in `localStorage`/`sessionStorage`.
 - [ ] Request a private target (e.g. `http://169.254.169.254/latest/meta-data/`) as a service URL: rejected by the URL policy; a public host that redirects to a private address is blocked at check time (check error type `blocked`, message `Redirect target is not allowed`).
 - [ ] Render logs contain JSON lines with `[redacted]` in place of cookies, authorization headers, CSRF tokens and passwords.
@@ -206,9 +209,11 @@ Verified in this workspace on 2026-12-18 (no cloud credentials used):
 | Malformed JSON body in production | `400 {"error":{"code":"MALFORMED_JSON","message":"Request body contains invalid JSON"}}` — no stack trace |
 | Protected route without a session | `401 {"error":{"code":"UNAUTHENTICATED",...}}` |
 | Unknown route | `404 {"error":{"code":"NOT_FOUND",...}}` |
-| `render.yaml` parsed with PyYAML (`web`, `node`, `cloudpulse-api`, 27 env vars) and `client/vercel.json` parsed as JSON (2 rewrites, 1 header rule) | ✅ |
+| `render.yaml` parsed with PyYAML (`web`, `node`, `cloudpulse-api`, 23 env vars) and `client/vercel.json` parsed as JSON (2 rewrites, 1 header rule) | ✅ |
+| Stage 13 AgentMail integration: `npm run typecheck`, `npm run lint`, `npm run test:server` (15 files / 191 tests), `npm run test:client` (16 files / 77 tests), `npm run build`, `npm run test:e2e` (2/2 Chromium), `npm audit` (0 vulnerabilities) | ✅ |
+| Genuine AgentMail send and inbox receipt | ❌ Not run — `AGENTMAIL_API_KEY` is absent from this environment; covered by mocked transport/integration tests and the unconfigured `skipped` path |
 
-Not verified because credentials/accounts are unavailable: an actual Render Blueprint apply, an actual Vercel deploy, the Vercel rewrite proxy in front of Render (including the real `X-Forwarded-For` chain for `TRUST_PROXY_HOPS`), Atlas access from Render, and outbound SMTP delivery.
+Not verified because credentials/accounts are unavailable: an actual Render Blueprint apply, an actual Vercel deploy, the Vercel rewrite proxy in front of Render (including the real `X-Forwarded-For` chain for `TRUST_PROXY_HOPS`), Atlas access from Render, genuine AgentMail delivery to the real inbox, and provider `message.delivered` webhook evidence for `delivered`.
 
 ## Rollback and operations
 
@@ -228,7 +233,9 @@ Not verified because credentials/accounts are unavailable: an actual Render Blue
 | `0.0.0.0/0` on the development Atlas cluster | Restrict network access to the Render egress IPs or PrivateLink for production. |
 | No per-account login lockout / CAPTCHA | IP rate limits bound abuse; add account lockout or a CAPTCHA if exposed at scale. |
 | DNS-rebinding edge in SSRF checking | Every DNS answer is validated in the custom `lookup` and redirects are re-validated; a residual TOCTOU window on some platforms is documented. Probes never read response bodies and have hard timeouts. |
-| Email deliverability | Depends on the SMTP provider's domain verification (SPF/DKIM); failures are recorded honestly as `failed` with a safe detail. |
+| Email deliverability | Depends on AgentMail/inbox acceptance and recipient mailbox acceptance. `Accepted` is recorded honestly as provider acceptance only; inbox delivery is not confirmed until provider delivery evidence exists. Failures record a safe `errorCode`/detail. |
+| Alert delivery evidence | `delivered` is reserved for a future AgentMail `message.delivered` webhook handler; there is no webhook ingestion yet, so successful sends end as `accepted` with `deliveredAt: null`. |
+| Alert outbox across instances | Outbox leases and idempotency keys are database-backed, but the sweeper and in-process dedupe assume a single API instance; retain one instance unless the worker is externalised. |
 
 ## Security go-live checklist
 
@@ -238,6 +245,6 @@ Not verified because credentials/accounts are unavailable: an actual Render Blue
 - [ ] `CLIENT_ORIGIN` lists only real frontend origins (no `*`, no `http://localhost` in production).
 - [ ] `COOKIE_DOMAIN` unset; `COOKIE_SECURE=true`.
 - [ ] Atlas user is least-privilege and network access is restricted where possible.
-- [ ] SMTP password is an app-specific credential stored only in Render env vars.
+- [ ] `AGENTMAIL_API_KEY` is stored only in Render secrets (never in Git, `.env` committed files, frontend variables, logs, screenshots or docs).
 - [ ] `TRUST_PROXY_HOPS` matches the real proxy chain (2 for Vercel → Render).
 - [ ] No `.env`, `atlas-credentials.env`, tokens or credentials are tracked in Git (`git ls-files | grep -i env` shows only `.env.example`).

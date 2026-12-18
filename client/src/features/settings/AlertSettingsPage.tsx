@@ -120,8 +120,16 @@ function DeliveryCard({ effectiveAddress }: { effectiveAddress: string }) {
     onSuccess: (alert: AlertRecord) => {
       void queryClient.invalidateQueries({ queryKey: ['alerts'] });
       const description = alert.detail ?? undefined;
-      if (alert.status === 'sent') {
-        toast.success(`Test email sent to ${alert.recipient}`, { description });
+      if (alert.status === 'accepted') {
+        toast.success(`Test email accepted by AgentMail for ${alert.recipient}`, {
+          description:
+            description ??
+            'AgentMail accepted the message for delivery. Inbox delivery is not yet confirmed.',
+        });
+      } else if (alert.status === 'delivered') {
+        toast.success(`Test email delivered to ${alert.recipient}`, { description });
+      } else if (alert.status === 'queued') {
+        toast.warning('Test email is still queued for AgentMail', { description });
       } else if (alert.status === 'skipped') {
         toast.warning('Test alert recorded as skipped', { description });
       } else {
@@ -171,7 +179,7 @@ function DeliveryCard({ effectiveAddress }: { effectiveAddress: string }) {
             <div className="flex flex-wrap items-center gap-2">
               {delivery.configured ? (
                 <Badge variant="operational">
-                  <CircleCheck aria-hidden /> SMTP ready
+                  <CircleCheck aria-hidden /> AgentMail ready
                 </Badge>
               ) : (
                 <Badge variant="paused">
@@ -179,12 +187,12 @@ function DeliveryCard({ effectiveAddress }: { effectiveAddress: string }) {
                 </Badge>
               )}
               <span className="text-xs text-muted-foreground">
-                Provider: {delivery.provider === 'smtp' ? 'SMTP' : 'none'}
+                Provider: {delivery.provider === 'agentmail' ? 'AgentMail' : 'none'}
               </span>
             </div>
             <p className="text-xs leading-relaxed text-muted-foreground">
               {delivery.configured
-                ? 'Incident and recovery emails are delivered through the SMTP server configured on the CloudPulse API.'
+                ? 'Incident and recovery emails are sent through AgentMail configured on the CloudPulse API. Provider acceptance means AgentMail accepted the message; inbox delivery is only confirmed by provider delivery evidence.'
                 : (delivery.skipReason ??
                   'Email delivery is unavailable on the server. Alerts are recorded as skipped instead of pretending to be sent.')}
             </p>
@@ -234,8 +242,11 @@ function AlertDeliveryLog() {
             <History className="size-4 text-primary" aria-hidden /> Alert delivery log
           </CardTitle>
           <CardDescription>
-            Every incident and test alert with its actual delivery outcome. Skipped means no email
-            was sent because delivery is not configured or disabled on the server.
+            Every incident and test alert with its actual delivery outcome. Queued means waiting
+            for AgentMail; Accepted means AgentMail accepted the message but inbox delivery is not
+            yet confirmed; Delivered requires provider delivery evidence; Failed means the message
+            was rejected or the request failed; Skipped means no email was sent because delivery is
+            not configured or disabled on the server.
           </CardDescription>
         </div>
         <Button
@@ -543,9 +554,10 @@ export default function AlertSettingsPage() {
               <p className="flex gap-2 rounded-lg border border-border bg-muted/40 p-3 text-xs">
                 <Info className="mt-0.5 size-3.5 shrink-0 text-primary" aria-hidden />
                 <span>
-                  Incidents are recorded immediately regardless of email configuration. When SMTP is
-                  missing, alerts are logged as skipped with the reason instead of pretending to be
-                  delivered.
+                  Incidents are recorded immediately regardless of email configuration. When
+                  AgentMail is missing, alerts are logged as skipped with the reason instead of
+                  pretending to be delivered. Accepted alerts are never marked delivered without
+                  provider delivery evidence.
                 </span>
               </p>
             </CardContent>

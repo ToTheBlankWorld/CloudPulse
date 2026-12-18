@@ -1,17 +1,17 @@
 # CloudPulse — Testing Strategy & Evidence
 
-> Last verified: 2026-12-18 (Stage 11 final validation). Every number in this document comes from a real run in this workspace.
+> Last verified: 2026-12-18 (AgentMail production email integration final validation). Every number in this document comes from a real run in this workspace.
 
 ## 1. Test pyramid
 
 | Layer | Tooling | Scope | Files / tests |
 | --- | --- | --- | --- |
-| Server unit | Vitest | SSRF URL/IP policy, HTTP checker against a real local server, incident model races, rate limiters, SMTP sender boundary, log redaction | 6 files / 88 tests |
-| Server integration | Vitest + Supertest + `mongodb-memory-server` | Real Express app + real Mongoose models on an ephemeral MongoDB: health, auth, users, services, monitoring, incidents, analytics, alerts, security | 9 files / 92 tests |
-| Client component / unit | Vitest + React Testing Library + jsdom + user-event | Pages (Login, Register, Overview, Services, ServiceDetail, History, Incidents, Analytics, Alert settings, User settings), route guards, error boundary, 404, `apiRequest`/CSRF/refresh client, `AuthProvider`, primitives | 16 files / 76 tests |
+| Server unit | Vitest | SSRF URL/IP policy, HTTP checker against a real local server, incident model races, rate limiters, AgentMail sender/transport boundary, log redaction | 6 files |
+| Server integration | Vitest + Supertest + `mongodb-memory-server` | Real Express app + real Mongoose models on an ephemeral MongoDB: health, auth, users, services, monitoring, incidents, analytics, alerts/outbox, security | 9 files |
+| Client component / unit | Vitest + React Testing Library + jsdom + user-event | Pages (Login, Register, Overview, Services, ServiceDetail, History, Incidents, Analytics, Alert settings, User settings), route guards, error boundary, 404, `apiRequest`/CSRF/refresh client, `AuthProvider`, primitives | 16 files / 77 tests |
 | End-to-end | Playwright (Chromium) | Built SPA + built API + in-memory MongoDB + controllable target endpoint: full user journey and unauthenticated deep-link protection | 1 spec / 2 tests |
 
-**Totals (after the AI-assisted engineering bug fix, 2026-12-18):** 180 server tests across 15 files, 76 client tests across 16 files, 2 Playwright E2E tests. The Stage 11 baseline was 178 server tests (unit 88, integration 90); two integration regression tests were added in `tests/integration/auth.test.ts` for the login refresh-session defect fixed in `55b3745` (see `docs/engineering/04-bug-investigation.md`). Stages 10–11 changed no test code, only configuration, scripts and documentation.
+**Totals (after AgentMail integration, 2026-12-18):** 191 server tests across 15 files, 77 client tests across 16 files, 2 Playwright E2E tests. The Stage 12 AI-assisted engineering baseline was 180 server tests across 15 files (unit 88, integration 92) and 76 client tests across 16 files; AgentMail added 11 server tests (mock transport/sender coverage + expanded alerts integration coverage) and 1 client test for honest queued/accepted/delivered status rendering.
 
 ## 2. Commands
 
@@ -21,8 +21,8 @@ Run from the repository root (`E:\Projects\CloudPulse`). On this Windows machine
 | --- | --- |
 | `npm run typecheck` | `tsc --noEmit` for server and client |
 | `npm run lint` | ESLint 10 flat config over server, client, scripts, e2e and config files |
-| `npm run test:server` | Vitest server suite (15 files, 180 tests) |
-| `npm run test:client` | Vitest client suite (16 files, 76 tests) |
+| `npm run test:server` | Vitest server suite (15 files, 191 tests) |
+| `npm run test:client` | Vitest client suite (16 files, 77 tests) |
 | `npm run build` | Builds `server/dist` and the client production bundle (`client/dist`) |
 | `npm run test:e2e` | Runs `npm run build`, then Playwright; Playwright boots `scripts/e2e-stack.mjs` automatically |
 | `npm run test` | `test:server` followed by `test:client` |
@@ -35,7 +35,7 @@ Single file examples: `npm run test -w server -- tests/integration/security.test
 
 ## 3. Server tests
 
-- Harness: `server/vitest.config.ts` (`fileParallelism: false`, setup file `server/tests/setup.ts`).
+- Harness: `server/vitest.config.ts` (`fileParallelism: false`, setup file `server/tests/setup.ts`). Vitest injects isolated `AGENTMAIL_API_KEY=''`, `AGENTMAIL_INBOX_ID='cloudpulse@agentmail.to'` and `ALERT_EMAIL_ENABLED='true'`, so the default test state is the honest unconfigured `skipped` path.
 - `server/tests/setup.ts` does **not** load any `.env` file. It forces `NODE_ENV=test`, starts `mongodb-memory-server`, connects Mongoose to a throwaway database, and clears all collections before every test. `server/src/config/env.ts` ignores dotenv files in test mode and the logger is silent.
 - Rate limiters are disabled by env in tests (`RATE_LIMIT_ENABLED=false`) so they never interfere with unrelated assertions; limiter behaviour is tested directly in `tests/unit/rateLimit.test.ts`.
 - External HTTP is never used: the checker tests talk to a loopback HTTP server and `nock`, and `MONITOR_ALLOW_PRIVATE_TARGETS=true` is test-only.
@@ -50,14 +50,14 @@ Coverage by file:
 | `integration/monitoring.test.ts` | Manual checks, snapshot updates, timeouts, incident open/update/resolve lifecycle, concurrent dedupe, paused 409, history filters/pagination, cascade delete, scheduler claim/skip/overlap |
 | `integration/incidents.test.ts` | List filters (`status`, `active`, `serviceId`, `range`), pagination, detail, acknowledge idempotency, resolve 409, reopen flow, cross-user isolation |
 | `integration/analytics.test.ts` | Aggregation accuracy, null rates with no data, reachable-only averages, UTC trend buckets with null gaps, service breakdown, ownership |
-| `integration/alerts.test.ts` | Unconfigured `skipped` state (down/recovery/test), dedupe per incident/type, preference gating, manual resolve vs reopen, failed/throw senders never break checks, filters/pagination/cascade, isolation |
+| `integration/alerts.test.ts` | Unconfigured `skipped` state (down/recovery/test), AgentMail accepted down/recovery with telemetry + dedupe, non-blocking persistent outbox (`queued` → `accepted`), preferences/custom recipient, manual resolve vs reopen, test alert accepted/failed/skipped, failed delivery isolation + no credential/raw-error leakage, outbox resume/idempotency key/active lease skipped/expired lease reclaimed, `delivered` never fabricated, filters/pagination/cascade/isolation |
 | `integration/security.test.ts` | Helmet headers + no fingerprint, CORS allow/deny, CSRF missing/wrong token, malformed JSON 400, oversized body 413, NoSQL operator rejection, unexpected/prototype-pollution fields, regex-escaped search, safe error envelopes, cross-user 404 non-disclosure |
 | `integration/health.test.ts` | Liveness payload, DB state, 404 envelope |
 | `unit/checker.test.ts` | Real local HTTP target: 200, redirect, degraded, 4xx/5xx, timeout, refused, loopback block, redirect SSRF, 3-hop limit, mixed DNS answers, DNS failure |
 | `unit/ssrf.test.ts` | URL normalization/policy and literal/obfuscated IPv4/IPv6 ranges |
 | `unit/incident.test.ts` | Concurrent dedupe (partial unique index), resolution, reopening |
 | `unit/rateLimit.test.ts` | 429 envelope and standard headers from a real limiter instance |
-| `unit/emailSender.test.ts` | Skipped when unconfigured, fake transport sent/rejected/error paths, no raw SMTP error leakage |
+| `unit/emailSender.test.ts` | Skip states (disabled, missing/malformed key, missing inbox), mocked AgentMail success (fixed URL, Bearer header, no key in body/logs), invalid recipient 400, unauthorized 401, forbidden/404/409/invalid response, transient 429 retry/backoff, send-limit 429 no retry, 503 outage retries then recovery, exhausted retries outage, timeout/network retries, no retries for auth/validation, idempotency header, safe structured errors |
 | `unit/logger.test.ts` | Pino redaction contract: cookies, Authorization, `x-csrf-token`, passwords, tokens are censored in real log output |
 
 ## 4. Client tests
@@ -72,7 +72,7 @@ Highlighted files:
 - `src/app/route-guards.test.tsx` — loader state, signed-out redirect, signed-in home redirect, returning to the originally requested route after login, and `resolvePostAuthPath` safety (rejects `//host`, absolute URLs, backslash paths, `/login`, `/register`, non-string input).
 - `src/features/auth/RegisterPage.test.tsx`, `src/features/settings/UserSettingsPage.test.tsx`, `src/features/history/MonitoringHistoryPage.test.tsx` — form validation, server field-error mapping (`EMAIL_IN_USE`, `INVALID_PASSWORD`), dirty-state save/reset, URL-synced filters, empty/error/retry states and pagination.
 - `src/features/errors/errors.test.tsx` — `ErrorBoundary` fallback and standalone/in-shell `NotFoundPage`.
-- Page suites: `OverviewPage` (3), `ServicesPage` (5), `ServiceDetailPage` (5), `IncidentsPage` (6), `AnalyticsPage` (4), `AlertSettingsPage` (12), `LoginPage` (4), plus `lib/utils` (2) and `components/ui/button` (2).
+- Page suites: `OverviewPage` (3), `ServicesPage` (5), `ServiceDetailPage` (5), `IncidentsPage` (6), `AnalyticsPage` (4), `AlertSettingsPage` (13 — including AgentMail readiness, accepted/failed/skipped test outcomes and distinct queued/accepted/delivered badges), `LoginPage` (4), plus `lib/utils` (2) and `components/ui/button` (2).
 
 ## 5. End-to-end stack
 
@@ -91,7 +91,7 @@ Vite preview (client/dist, 127.0.0.1:4173) ──proxy──► CloudPulse API (
 Isolation and honesty guarantees:
 
 - **No Atlas**: the API receives the in-memory MongoDB URI; the root `.env` database is never touched.
-- **No real SMTP**: `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS` are blank, so the real sender path returns `skipped`; the E2E asserts the UI shows `Not configured`, the `Test alert recorded as skipped` toast and a `Skipped` log row.
+- **No real AgentMail**: `AGENTMAIL_API_KEY` is blank and `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to` with `ALERT_EMAIL_ENABLED=true`, so the real sender path returns `skipped`; the E2E asserts the UI shows `Not configured`, the `Test alert recorded as skipped` toast and a `Skipped` log row whose detail mentions `AGENTMAIL_API_KEY is missing`.
 - **No real secrets**: JWT secrets are generated with `randomBytes(48)` for the spawned process and never printed or persisted; cookies use `COOKIE_SECURE=false` over loopback HTTP.
 - **Test-only server settings**: `NODE_ENV=development`, `MONITOR_ENABLED=true`, `MONITOR_TICK_MS=1000`, `MONITOR_ALLOW_PRIVATE_TARGETS=true`, `RATE_LIMIT_ENABLED=true`, generous auth/API limits so the journey is not throttled.
 - **Controllable target** on `127.0.0.1:5099`: `GET /health` returns `200` in `ok` mode, `503` in `fail` mode (and a delayed `200` in `slow` mode); `POST /__control` with `{ "mode": "ok" | "fail" | "slow" }` switches modes. Only bound to loopback.
@@ -109,7 +109,7 @@ What the journey spec (`e2e/cloudpulse.spec.ts`) verifies against the real compi
 7. Recover target → `Check now` → `Operational`, incident banner cleared (automatic resolution). Fail again → new incident opens; recover → second incident auto-resolves. Incidents page shows two resolved incidents; filtering to `Open` shows the filtered empty state and `All` restores both.
 8. History page shows recorded checks (`Up` and `Down` rows, pagination summary, service link).
 9. Analytics page shows the per-service breakdown row containing a real availability percentage.
-10. Alert settings shows `Not configured` / `Provider: none`; `Send test email` produces the skipped toast and a `Skipped` + `Test` row in the delivery log for the user's email.
+10. Alert settings shows `Not configured` / `Provider: none`; `Send test email` produces the skipped toast and a `Skipped` + `Test` row in the delivery log for the user's email with the missing `AGENTMAIL_API_KEY` explanation.
 11. Sign out via the account menu → `/login`; visiting `/services` while signed out redirects to `/login`; signing back in returns to `/services`; the service link is still there.
 12. Reload persists the session; clearing only `cp_access` and reloading transparently refreshes the session and still shows Services.
 13. Unknown authenticated route renders the 404 page and `Back to workspace` returns to Overview.
@@ -126,7 +126,7 @@ What the journey spec (`e2e/cloudpulse.spec.ts`) verifies against the real compi
 ## 6. Not covered by automated tests
 
 - Real public endpoints on the internet (SSRF-safe probing is exercised against loopback + nock/mocked DNS in unit tests).
-- Live SMTP delivery with real credentials; only the honest `skipped` path runs against the real sender and `sent`/`failed` paths are verified with the injected fake transport seam.
+- Live AgentMail delivery with real credentials; only the honest `skipped` path runs against the real sender, and accepted/failed/skip/retry/outbox paths are verified with mocked `fetch` and the injected sender seam. No genuine email was sent to `cloudpulse@agentmail.to` and actual inbox receipt was not verified because `AGENTMAIL_API_KEY` is absent from this environment. AgentMail `message.delivered` webhook ingestion is not implemented, so `delivered` is intentionally never produced.
 - MongoDB Atlas in automated suites; the Atlas connection was verified separately with a `ping` in Stage 00, and root `.env` values are never read by tests or E2E.
 - Browsers other than Chromium (no Firefox/WebKit projects yet) and mobile viewport E2E (responsive layout is covered only by static CSS/component tests and manual inspection so far).
 - Load, soak and multi-instance scheduler behaviour.
@@ -161,16 +161,24 @@ Verified on 2026-12-18 with a real run against the built app:
 
 `docs/api/api-reference.md` was written by reading the actual routes, validators, controllers, models and services in `server/src`; `README.md` links to the checks above and labels the demo stack, seed status and unverified deployment honestly.
 
-## 8. Latest verified run (2026-12-18, Stage 11 final + AI-assisted engineering fix)
+## 8. Latest verified run (2026-12-18, AgentMail production email integration)
 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | ✅ server + client |
 | `npm run lint` | ✅ 0 problems |
-| `npm run test:server` | ✅ 15 files, 180 tests |
-| `npm run test:client` | ✅ 16 files, 76 tests (includes the Stage 09 path-safety test) |
+| `npm run test:server` | ✅ 15 files, 191 tests |
+| `npm run test:client` | ✅ 16 files, 77 tests |
 | `npm run build` | ✅ server `tsc` + client Vite build |
 | `npm run test:e2e` | ✅ 2 tests passed (Chromium) |
-| `npm run screenshots` | ✅ 12 PNGs captured from the running app (Stage 11) |
+| `npm audit` | ✅ 0 vulnerabilities |
+| `npm run screenshots` | ✅ 12 PNGs captured from the running app (Stage 11; demo stack has no AgentMail key so alerts show `Skipped`) |
 | `npm run seed` verification harness | ✅ 3 runs against ephemeral in-memory MongoDB (Stage 11) |
-| `npm audit` (full and `--omit=dev`) | ✅ 0 vulnerabilities (last run Stage 09; dependencies unchanged since) |
+| Genuine AgentMail send + inbox receipt | ❌ Not performed — `AGENTMAIL_API_KEY` missing; mocked tests and `skipped` E2E path only |
+
+### AgentMail test coverage summary (mocked/no real key)
+
+- Provider success: mocked AgentMail 200 accepted with `message_id`/`thread_id`; verifies fixed endpoint, `Authorization` header only, no key in payload/logs, `accepted` status, `deliveredAt` null.
+- Failure classification: missing/malformed key and disabled alerts produce `skipped`; invalid recipient 400, unauthorized 401, forbidden/404/409/422, invalid response, transient 429 retry with backoff, hard 429 send-limit/quota no retry, 5xx outage with bounded retry then acceptance, exhausted outage `failed`, timeout/abort retries, network failure retries; auth/validation failures never retried; safe structured error codes with no raw provider body or key.
+- Reliability/outbox: incident down/recovery enqueues without waiting for provider; worker moves `queued` → `accepted`; startup resume; active lease skipped; expired lease reclaimed; deterministic `Idempotency-Key` `cloudpulse-alert-<alertId>`; duplicate dedupeKey prevented; failure isolation; test alert returns real accepted/failed/skipped; `delivered` never fabricated.
+- Client: AgentMail ready/Not configured state, test-email accepted/failed/skipped/queued toasts, distinct `Queued`/`Accepted`/`Delivered`/`Failed`/`Skipped` badges and explanatory copy.

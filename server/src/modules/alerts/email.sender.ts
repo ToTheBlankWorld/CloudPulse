@@ -1,89 +1,69 @@
-import nodemailer from 'nodemailer';
-import { env, type SmtpConfig } from '../../config/env.js';
+import { env, type AgentMailConfig } from '../../config/env.js';
 import { logger } from '../../config/logger.js';
+import {
+  createAgentMailTransport,
+  type AgentMailErrorCode,
+  type AgentMailTransportOptions,
+} from './agentmail.transport.js';
 
 export interface EmailMessage {
   to: string;
   subject: string;
   text: string;
   html: string;
+  /** Deterministic key so retries of the same alert never produce a second email. */
+  idempotencyKey?: string;
 }
 
 export interface EmailDeliveryResult {
-  status: 'sent' | 'failed' | 'skipped';
-  provider: 'smtp' | 'none';
-  /** Safe, human-readable explanation — never contains credentials or raw SMTP internals. */
-  detail: string | null;
+  /** `accepted` means the provider accepted the message — never proof of inbox delivery. */
+  status: 'accepted' | 'failed' | 'skipped';
+  provider: 'agentmail' | 'none';
+  /** Safe, human-readable explanation — never contains credentials or raw provider internals. */
+  detail: string;
+  errorCode?: AgentMailErrorCode | null;
+  messageId?: string | null;
+  threadId?: string | null;
+  attempts?: number;
 }
 
 export interface EmailSender {
-  readonly provider: 'smtp' | 'none';
+  readonly provider: 'agentmail' | 'none';
   readonly configured: boolean;
   /** Why delivery is skipped when the sender is not configured; null when ready. */
   readonly skipReason: string | null;
   send(message: EmailMessage): Promise<EmailDeliveryResult>;
 }
 
-export interface SmtpTransportOptions {
-  host: string;
-  port: number;
-  secure: boolean;
-  auth?: { user: string; pass: string };
-  connectionTimeout: number;
-  greetingTimeout: number;
-  socketTimeout: number;
-}
+export type AgentMailSenderOptions = Omit<AgentMailTransportOptions, 'apiKey' | 'inboxId'>;
 
-export interface SmtpTransportInfo {
-  messageId?: string;
-  accepted?: unknown[];
-  rejected?: unknown[];
-}
-
-export interface SmtpTransport {
-  sendMail(message: {
-    from: string;
-    to: string;
-    subject: string;
-    text: string;
-    html: string;
-  }): Promise<SmtpTransportInfo>;
-}
-
-export type SmtpTransportFactory = (options: SmtpTransportOptions) => SmtpTransport;
-
-const DELIVERY_TIMEOUTS = {
-  connectionTimeout: 10_000,
-  greetingTimeout: 10_000,
-  socketTimeout: 15_000,
-} as const;
-
-const defaultTransportFactory: SmtpTransportFactory = (options) =>
-  nodemailer.createTransport(options) as unknown as SmtpTransport;
-
-/** Returns the honest reason email delivery is unavailable, or null when SMTP is ready. */
-export function smtpSkipReason(smtp: SmtpConfig): string | null {
-  if (!smtp.alertsEnabled) {
+/** Returns the honest reason email delivery is unavailable, or null when AgentMail is ready. */
+export function agentMailSkipReason(config: AgentMailConfig): string | null {
+  if (!config.alertsEnabled) {
     return 'Email alerts are disabled on the server (ALERT_EMAIL_ENABLED=false).';
   }
-  if (!smtp.host.trim()) {
-    return 'SMTP is not configured on the server, so the alert was recorded as skipped instead of sent.';
+  const apiKey = config.apiKey.trim();
+  if (!apiKey) {
+    return 'AgentMail is not configured on the server (AGENTMAIL_API_KEY is missing), so the alert was recorded as skipped instead of sent.';
   }
-  if (!smtp.from.trim()) {
-    return 'SMTP_FROM is not configured on the server, so the alert was recorded as skipped instead of sent.';
+  if (/\s/.test(apiKey)) {
+    return 'AGENTMAIL_API_KEY is malformed on the server, so the alert was recorded as skipped instead of sent.';
+  }
+  if (!config.inboxId.trim()) {
+    return 'AGENTMAIL_INBOX_ID is not configured on the server, so the alert was recorded as skipped instead of sent.';
   }
   return null;
 }
 
 /**
  * Builds the email provider boundary for CloudPulse alerts.
- * Without a configured SMTP server every send resolves honestly to `skipped`.
+ * Without an AgentMail API key every send resolves honestly to `skipped`.
  */
 export function createEmailSender(
-  smtp: SmtpConfig,
-  transportFactory: SmtpTransportFactory = defaultTransportFactory,
+  agentmail: AgentMailConfig,
+  options: AgentMailSenderOptions = {},
 ): EmailSender {
-  const skipReason = smtpSkipReason(smtp);
+  const skipReason = agentMailSkipReason(agentmail);
 
   if (skipReason) {
     return {
@@ -96,59 +76,69 @@ export function createEmailSender(
     };
   }
 
-  let transport: SmtpTransport | null = null;
-  const getTransport = (): SmtpTransport => {
-    if (!transport) {
-      transport = transportFactory({
-        host: smtp.host.trim(),
-        port: smtp.port,
-        secure: smtp.secure,
-        ...(smtp.user.trim() ? { auth: { user: smtp.user, pass: smtp.pass } } : {}),
-        ...DELIVERY_TIMEOUTS,
-      });
-    }
-    return transport;
-  };
+  const transport = createAgentMailTransport({
+    ...options,
+    apiKey: agentmail.apiKey,
+    inboxId: agentmail.inboxId,
+  });
 
   return {
-    provider: 'smtp',
+    provider: 'agentmail',
     configured: true,
     skipReason: null,
     async send(message: EmailMessage): Promise<EmailDeliveryResult> {
       try {
-        const info = await getTransport().sendMail({
-          from: smtp.from,
+        const result = await transport.send({
           to: message.to,
           subject: message.subject,
           text: message.text,
           html: message.html,
+          ...(message.idempotencyKey ? { idempotencyKey: message.idempotencyKey } : {}),
         });
-        const accepted = Array.isArray(info.accepted) ? info.accepted.length : null;
-        const rejected = Array.isArray(info.rejected) ? info.rejected.length : 0;
-        if (rejected > 0 && accepted === 0) {
+        if (result.status === 'accepted') {
           return {
-            status: 'failed',
-            provider: 'smtp',
-            detail: 'The SMTP server rejected the recipient address.',
+            status: 'accepted',
+            provider: 'agentmail',
+            detail:
+              'Accepted by AgentMail for delivery. Inbox delivery is not yet confirmed.',
+            errorCode: null,
+            messageId: result.messageId,
+            threadId: result.threadId,
+            attempts: result.attempts,
           };
         }
-        return { status: 'sent', provider: 'smtp', detail: 'Accepted by the SMTP server.' };
-      } catch (error) {
-        const code =
-          (error as { code?: string } | null)?.code ??
-          (error instanceof Error ? error.name : 'UNKNOWN');
-        logger.warn({ code }, 'Alert email delivery failed');
+        logger.warn(
+          { provider: 'agentmail', errorCode: result.errorCode, attempts: result.attempts },
+          'AgentMail alert delivery failed',
+        );
         return {
           status: 'failed',
-          provider: 'smtp',
-          detail: 'SMTP delivery failed. Check the server SMTP settings and logs.',
+          provider: 'agentmail',
+          detail: result.detail,
+          errorCode: result.errorCode,
+          attempts: result.attempts,
+        };
+      } catch (error) {
+        logger.warn(
+          {
+            provider: 'agentmail',
+            errorType: error instanceof Error ? error.name : 'unknown',
+          },
+          'Unexpected AgentMail alert delivery error',
+        );
+        return {
+          status: 'failed',
+          provider: 'agentmail',
+          detail: 'AgentMail delivery failed unexpectedly. Check the API logs.',
+          errorCode: 'UNKNOWN',
+          attempts: 0,
         };
       }
     },
   };
 }
 
-let activeSender: EmailSender = createEmailSender(env.smtp);
+let activeSender: EmailSender = createEmailSender(env.agentmail);
 
 /** The sender used for all outbound alert email. */
 export function getEmailSender(): EmailSender {
@@ -156,14 +146,14 @@ export function getEmailSender(): EmailSender {
 }
 
 /**
- * Replaces the active sender. Used by tests to simulate SMTP outcomes at the provider boundary;
+ * Replaces the active sender. Used by tests to simulate provider outcomes at the email boundary;
  * production code relies on the sender built from environment configuration.
  */
 export function setEmailSender(sender: EmailSender): void {
   activeSender = sender;
 }
 
-/** Restores the sender built from the current environment's SMTP settings. */
+/** Restores the sender built from the current environment's AgentMail settings. */
 export function resetEmailSender(): void {
-  activeSender = createEmailSender(env.smtp);
+  activeSender = createEmailSender(env.agentmail);
 }

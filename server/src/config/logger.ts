@@ -7,9 +7,13 @@ import { env } from './env.js';
  */
 export const LOG_REDACT_PATHS = [
   'req.headers.authorization',
+  'req.headers["x-api-key"]',
   'req.headers.cookie',
   'req.headers["x-csrf-token"]',
   'res.headers["set-cookie"]',
+  'apiKey',
+  'AGENTMAIL_API_KEY',
+  'authorization',
   'password',
   'newPassword',
   'currentPassword',
@@ -19,6 +23,9 @@ export const LOG_REDACT_PATHS = [
   '*.password',
   '*.newPassword',
   '*.currentPassword',
+  '*.apiKey',
+  '*.AGENTMAIL_API_KEY',
+  '*.authorization',
   '*.passwordHash',
   '*.accessToken',
   '*.refreshToken',

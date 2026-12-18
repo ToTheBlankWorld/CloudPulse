@@ -9,7 +9,7 @@
  * behave as healthy / slow / failing), records real checks and incidents, and screenshots
  * every main page in dark and light themes into `screenshots/`.
  *
- * Nothing here touches Atlas, real SMTP or the developer's `.env`: the E2E stack generates
+ * Nothing here touches Atlas, real AgentMail delivery or the developer's `.env`: the E2E stack generates
  * per-run JWT secrets and points the API at an ephemeral in-memory database.
  *
  * Usage (from the repository root):

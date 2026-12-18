@@ -6,6 +6,7 @@ import {
   CirclePause,
   CircleSlash,
   CircleX,
+  Send,
   Siren,
   TriangleAlert,
 } from 'lucide-react';
@@ -135,15 +136,44 @@ export function IncidentStatusBadge({
 
 const ALERT_STATUS_META: Record<
   AlertStatus,
-  { label: string; variant: BadgeProps['variant']; icon: LucideIcon }
+  { label: string; variant: BadgeProps['variant']; icon: LucideIcon; description: string }
 > = {
-  sent: { label: 'Sent', variant: 'operational', icon: CircleCheck },
-  failed: { label: 'Failed', variant: 'down', icon: CircleX },
-  skipped: { label: 'Skipped', variant: 'paused', icon: CircleSlash },
+  queued: {
+    label: 'Queued',
+    variant: 'unknown',
+    icon: CircleDot,
+    description: 'Queued for AgentMail delivery',
+  },
+  accepted: {
+    label: 'Accepted',
+    variant: 'operational',
+    icon: Send,
+    description: 'Accepted by AgentMail; inbox delivery is not yet confirmed',
+  },
+  delivered: {
+    label: 'Delivered',
+    variant: 'operational',
+    icon: CircleCheck,
+    description: 'Delivery confirmed by AgentMail provider evidence',
+  },
+  failed: {
+    label: 'Failed',
+    variant: 'down',
+    icon: CircleX,
+    description: 'AgentMail rejected the message or the request failed',
+  },
+  skipped: {
+    label: 'Skipped',
+    variant: 'paused',
+    icon: CircleSlash,
+    description: 'Not sent because email delivery is not configured or disabled',
+  },
 };
 
 export const ALERT_STATUS_LABELS: Record<AlertStatus, string> = {
-  sent: 'Sent',
+  queued: 'Queued',
+  accepted: 'Accepted',
+  delivered: 'Delivered',
   failed: 'Failed',
   skipped: 'Skipped',
 };
@@ -154,7 +184,7 @@ export const ALERT_TYPE_LABELS: Record<AlertType, string> = {
   test: 'Test',
 };
 
-/** Badge for an alert delivery outcome (sent / failed / skipped). */
+/** Badge for an alert delivery outcome (queued / accepted / delivered / failed / skipped). */
 export function AlertStatusBadge({
   status,
   className,
@@ -165,7 +195,7 @@ export function AlertStatusBadge({
   const meta = ALERT_STATUS_META[status];
   const Icon = meta.icon;
   return (
-    <Badge variant={meta.variant} className={className}>
+    <Badge variant={meta.variant} className={className} title={meta.description}>
       <Icon aria-hidden />
       {meta.label}
     </Badge>

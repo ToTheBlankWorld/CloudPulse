@@ -79,12 +79,11 @@ const RawEnvSchema = z.object({
   CHECK_RETENTION_DAYS: z.coerce.number().int().min(1).max(365).default(30),
   MONITOR_ALLOW_PRIVATE_TARGETS: booleanish.default(false),
 
-  SMTP_HOST: z.string().optional().default(''),
-  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
-  SMTP_SECURE: booleanish.default(false),
-  SMTP_USER: z.string().optional().default(''),
-  SMTP_PASS: z.string().optional().default(''),
-  SMTP_FROM: z.string().optional().default('CloudPulse Alerts <alerts@example.com>'),
+  AGENTMAIL_API_KEY: z.string().optional().default(''),
+  AGENTMAIL_INBOX_ID: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().trim().min(1).default('cloudpulse@agentmail.to'),
+  ),
   ALERT_EMAIL_ENABLED: booleanish.default(true),
 
   LOG_LEVEL: z
@@ -101,13 +100,9 @@ export interface MonitorConfig {
   allowPrivateTargets: boolean;
 }
 
-export interface SmtpConfig {
-  host: string;
-  port: number;
-  secure: boolean;
-  user: string;
-  pass: string;
-  from: string;
+export interface AgentMailConfig {
+  apiKey: string;
+  inboxId: string;
   alertsEnabled: boolean;
 }
 
@@ -173,13 +168,9 @@ function buildEnv() {
       checkRetentionDays: raw.CHECK_RETENTION_DAYS,
       allowPrivateTargets: raw.MONITOR_ALLOW_PRIVATE_TARGETS,
     }),
-    smtp: Object.freeze<SmtpConfig>({
-      host: raw.SMTP_HOST,
-      port: raw.SMTP_PORT,
-      secure: raw.SMTP_SECURE,
-      user: raw.SMTP_USER,
-      pass: raw.SMTP_PASS,
-      from: raw.SMTP_FROM,
+    agentmail: Object.freeze<AgentMailConfig>({
+      apiKey: raw.AGENTMAIL_API_KEY,
+      inboxId: raw.AGENTMAIL_INBOX_ID,
       alertsEnabled: raw.ALERT_EMAIL_ENABLED,
     }),
     logLevel: raw.LOG_LEVEL,

@@ -67,7 +67,10 @@ const baseUser: User = {
 };
 
 const SKIP_REASON =
-  'SMTP is not configured on the server, so the alert was recorded as skipped instead of sent.';
+  'AgentMail is not configured on the server (AGENTMAIL_API_KEY is missing), so the alert was recorded as skipped instead of sent.';
+
+const ACCEPTED_DETAIL =
+  'Accepted by AgentMail for delivery. Inbox delivery is not yet confirmed.';
 
 const unconfiguredStatus: AlertDeliveryStatus = {
   configured: false,
@@ -78,7 +81,7 @@ const unconfiguredStatus: AlertDeliveryStatus = {
 
 const configuredStatus: AlertDeliveryStatus = {
   configured: true,
-  provider: 'smtp',
+  provider: 'agentmail',
   alertsEnabled: true,
   skipReason: null,
 };
@@ -100,10 +103,14 @@ function makeAlert(overrides: Partial<AlertRecord> = {}): AlertRecord {
     channel: 'email',
     recipient: 'alex@example.com',
     subject: '[CloudPulse] Public API is down',
-    status: 'sent',
-    provider: 'smtp',
-    detail: 'Accepted by the SMTP server.',
-    sentAt: '2026-12-17T10:00:00.000Z',
+    status: 'accepted',
+    provider: 'agentmail',
+    detail: ACCEPTED_DETAIL,
+    errorCode: null,
+    attemptCount: 1,
+    providerMessageId: 'msg_test_1',
+    acceptedAt: '2026-12-17T10:00:01.000Z',
+    deliveredAt: null,
     createdAt: '2026-12-17T10:00:00.000Z',
     updatedAt: '2026-12-17T10:00:00.000Z',
     ...overrides,
@@ -257,21 +264,21 @@ describe('AlertSettingsPage', () => {
     expect(await screen.findByText('Not configured')).toBeInTheDocument();
     expect(screen.getByText('Provider: none')).toBeInTheDocument();
     expect(screen.getByText(SKIP_REASON)).toBeInTheDocument();
-    expect(screen.queryByText('SMTP ready')).not.toBeInTheDocument();
+    expect(screen.queryByText('AgentMail ready')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /send test email/i })).toBeEnabled();
   });
 
-  it('shows SMTP ready when the server can deliver email', async () => {
+  it('shows AgentMail ready when the server can deliver email', async () => {
     deliveryStatusMock.mockResolvedValue(configuredStatus);
     renderPage();
 
-    expect(await screen.findByText('SMTP ready')).toBeInTheDocument();
-    expect(screen.getByText('Provider: SMTP')).toBeInTheDocument();
-    expect(screen.getByText(/delivered through the SMTP server configured/i)).toBeInTheDocument();
+    expect(await screen.findByText('AgentMail ready')).toBeInTheDocument();
+    expect(screen.getByText('Provider: AgentMail')).toBeInTheDocument();
+    expect(screen.getByText(/sent through AgentMail configured/i)).toBeInTheDocument();
     expect(screen.queryByText('Not configured')).not.toBeInTheDocument();
   });
 
-  it('sends a test email, reports the sent outcome and refreshes the log', async () => {
+  it('sends a test email and reports provider acceptance without claiming delivery', async () => {
     deliveryStatusMock.mockResolvedValue(configuredStatus);
     sendTestMock.mockResolvedValue(
       makeAlert({
@@ -281,22 +288,22 @@ describe('AlertSettingsPage', () => {
         serviceName: null,
         incidentId: null,
         subject: '[CloudPulse] Test alert',
-        status: 'sent',
-        sentAt: new Date().toISOString(),
+        status: 'accepted',
+        acceptedAt: new Date().toISOString(),
       }),
     );
     const user = userEvent.setup();
     renderPage();
 
-    await screen.findByText('SMTP ready');
+    await screen.findByText('AgentMail ready');
     const callsBefore = listAlertsMock.mock.calls.length;
     await user.click(screen.getByRole('button', { name: /send test email/i }));
 
     await waitFor(() => expect(sendTestMock).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(toastMock.success).toHaveBeenCalledWith(
-        'Test email sent to alex@example.com',
-        { description: 'Accepted by the SMTP server.' },
+        'Test email accepted by AgentMail for alex@example.com',
+        { description: ACCEPTED_DETAIL },
       ),
     );
     await waitFor(() =>
@@ -318,7 +325,11 @@ describe('AlertSettingsPage', () => {
         status: 'skipped',
         provider: 'none',
         detail: SKIP_REASON,
-        sentAt: null,
+        errorCode: null,
+        attemptCount: 0,
+        providerMessageId: null,
+        acceptedAt: null,
+        deliveredAt: null,
       }),
     );
     const user = userEvent.setup();
@@ -346,18 +357,21 @@ describe('AlertSettingsPage', () => {
         serviceName: null,
         incidentId: null,
         status: 'failed',
-        detail: 'SMTP delivery failed. Check the server SMTP settings and logs.',
-        sentAt: null,
+        detail: 'AgentMail rejected the API credentials. Check AGENTMAIL_API_KEY on the server.',
+        errorCode: 'UNAUTHORIZED',
+        attemptCount: 1,
+        acceptedAt: null,
       }),
     );
     const user = userEvent.setup();
     renderPage();
 
-    await screen.findByText('SMTP ready');
+    await screen.findByText('AgentMail ready');
     await user.click(screen.getByRole('button', { name: /send test email/i }));
     await waitFor(() =>
       expect(toastMock.error).toHaveBeenCalledWith('Test email could not be delivered', {
-        description: 'SMTP delivery failed. Check the server SMTP settings and logs.',
+        description:
+          'AgentMail rejected the API credentials. Check AGENTMAIL_API_KEY on the server.',
       }),
     );
 
@@ -384,15 +398,22 @@ describe('AlertSettingsPage', () => {
           status: 'skipped',
           provider: 'none',
           detail: SKIP_REASON,
-          sentAt: null,
+          errorCode: null,
+          attemptCount: 0,
+          providerMessageId: null,
+          acceptedAt: null,
+          deliveredAt: null,
         }),
         makeAlert({
           id: '507f1f77bcf86cd799439062',
           type: 'recovery',
           subject: '[CloudPulse] Public API recovered',
           status: 'failed',
-          detail: 'SMTP delivery failed. Check the server SMTP settings and logs.',
-          sentAt: null,
+          detail: 'AgentMail is temporarily unavailable.',
+          errorCode: 'PROVIDER_UNAVAILABLE',
+          attemptCount: 3,
+          providerMessageId: null,
+          acceptedAt: null,
           recipient: 'oncall@example.com',
         }),
         makeAlert(),
@@ -403,10 +424,11 @@ describe('AlertSettingsPage', () => {
     expect(await screen.findByText('Down')).toBeInTheDocument();
     expect(screen.getByText('Recovery')).toBeInTheDocument();
     expect(screen.getByText('Test')).toBeInTheDocument();
-    expect(screen.getByText('Sent')).toBeInTheDocument();
+    expect(screen.getByText('Accepted')).toBeInTheDocument();
     expect(screen.getByText('Failed')).toBeInTheDocument();
     expect(screen.getByText('Skipped')).toBeInTheDocument();
-    expect(screen.getByText('Accepted by the SMTP server.')).toBeInTheDocument();
+    expect(screen.getByText(ACCEPTED_DETAIL)).toBeInTheDocument();
+    expect(screen.getByText('AgentMail is temporarily unavailable.')).toBeInTheDocument();
     expect(screen.getByText('oncall@example.com')).toBeInTheDocument();
     const serviceLinks = screen.getAllByRole('link', { name: 'Public API' });
     expect(serviceLinks).toHaveLength(2);
@@ -415,6 +437,43 @@ describe('AlertSettingsPage', () => {
     }
     expect(screen.getByText(/Showing/)).toHaveTextContent('Showing 1–3 of 3 alerts');
     expect(listAlertsMock).toHaveBeenCalledWith({ page: 1, limit: 8 });
+  });
+
+  it('shows queued and delivered as distinct delivery outcomes', async () => {
+    listAlertsMock.mockResolvedValue(
+      makeAlertPage([
+        makeAlert({
+          id: '507f1f77bcf86cd799439071',
+          type: 'test',
+          serviceId: null,
+          serviceName: null,
+          incidentId: null,
+          status: 'queued',
+          detail: 'Alert is queued for AgentMail delivery.',
+          attemptCount: 0,
+          providerMessageId: null,
+          acceptedAt: null,
+          deliveredAt: null,
+        }),
+        makeAlert({
+          id: '507f1f77bcf86cd799439072',
+          type: 'test',
+          serviceId: null,
+          serviceName: null,
+          incidentId: null,
+          status: 'delivered',
+          detail: 'Delivery confirmed by AgentMail.',
+          acceptedAt: '2026-12-17T10:00:01.000Z',
+          deliveredAt: '2026-12-17T10:00:03.000Z',
+        }),
+      ]),
+    );
+    renderPage();
+
+    expect(await screen.findByText('Queued')).toBeInTheDocument();
+    expect(screen.getByText('Delivered')).toBeInTheDocument();
+    expect(screen.getByText('Alert is queued for AgentMail delivery.')).toBeInTheDocument();
+    expect(screen.queryByText('Accepted')).not.toBeInTheDocument();
   });
 
   it('shows an empty delivery log and recovers from a log loading error', async () => {

@@ -1,6 +1,6 @@
 # CloudPulse — Security Review
 
-> Last reviewed: 2026-12-18 (Stage 08). This review describes controls that exist in the code in this repository, maps them to tests that exercise them, and states residual risks honestly. It is a self-review, not a third-party penetration test.
+> Last updated: 2026-12-18 (AgentMail production email integration; previously reviewed Stage 08). This review describes controls that exist in the code in this repository, maps them to tests that exercise them, and states residual risks honestly. It is a self-review, not a third-party penetration test.
 
 ## 1. Scope and trust boundaries
 
@@ -12,7 +12,7 @@ Browser (React SPA)
 Express API (Node) ──► MongoDB (Atlas in use, in-memory in tests)
    │
    ├──► arbitrary user-submitted URLs (monitoring probes)   ← untrusted network input
-   └──► SMTP server (alert delivery, optional)
+   └──► AgentMail HTTPS API (alert delivery, optional key)
 ```
 
 | Asset | Sensitivity | Primary controls |
@@ -21,7 +21,7 @@ Express API (Node) ──► MongoDB (Atlas in use, in-memory in tests)
 | Session cookies and JWT secrets | High | HttpOnly cookies, short access TTL, refresh rotation, env-only secrets |
 | Monitored services, checks, incidents, alerts | Medium | Every query scoped by `owner`; foreign ids return 404 |
 | Outbound monitoring requests | High (SSRF) | URL policy + connect-time DNS validation + redirect re-validation + timeout |
-| Alert recipients and delivery log | Medium | Owner-scoped, custom address validated as email, SMTP errors summarised |
+| Alert recipients and delivery log | Medium | Owner-scoped, custom address validated as email, AgentMail errors summarised safely, no raw provider bodies |
 | Application logs | Medium | Pino redaction paths for cookies, auth headers, passwords and tokens |
 
 Attacker models considered: unauthenticated internet user, authenticated user probing another user's ids, malicious monitored URL (SSRF / redirect pivot), cross-site request forgery from a hostile page, credential stuffing / brute force, malformed or adversarial JSON payloads, log/error-message leakage.
@@ -60,7 +60,7 @@ Tests: `server/tests/integration/security.test.ts` (headers, CORS allow/deny/pre
 | `/api/v1` (all) | 15 min | 600 per IP (`API_RATE_LIMIT_MAX`) | Standard draft-8 headers, JSON `429 RATE_LIMITED` |
 | `/auth/login`, `/auth/register` | 15 min | 30 per IP (`AUTH_RATE_LIMIT_MAX`) | Stricter limiter layered on top of the API limiter |
 | `POST /services/:id/check` | 1 min | 20 per IP | Manual probes hit third-party targets |
-| `POST /alerts/test` | 15 min | 5 per IP | Test emails leave through SMTP |
+| `POST /alerts/test` | 15 min | 5 per IP | Test emails leave through AgentMail |
 | `GET /api/health` | none | public, minimal payload | Used by deploy health checks |
 
 Limits are configurable via env; `RATE_LIMIT_ENABLED=false` exists for isolated tests and the limiter is unit tested directly. No CAPTCHA or per-account lockout exists; the public rate limiters and the strong password policy are the brute-force controls.
@@ -100,19 +100,21 @@ Tests: `server/tests/unit/ssrf.test.ts` (56), `checker.test.ts` (18).
 ## 8. Alerts and outbound email
 
 - `POST /alerts/test` has its own rate limiter (5 / 15 min) and requires auth; it always records the real outcome.
-- Delivery status is honest: when `ALERT_EMAIL_ENABLED=false`, `SMTP_HOST` or `SMTP_FROM` is missing, no transport is created and the alert is recorded as `skipped` with a safe reason.
-- SMTP transport uses bounded connection/greeting/socket timeouts. Rejected recipients and transport errors are stored as `failed` with a human summary; raw SMTP error text (which can include server internals) is not persisted or returned.
-- Alert dedupe uses a unique partial index on `dedupeKey` (`<incidentId>:<type>`), preventing email storms across repeated failures.
+- Delivery status is honest: when `ALERT_EMAIL_ENABLED=false`, `AGENTMAIL_API_KEY` is missing/malformed, or `AGENTMAIL_INBOX_ID` is missing, no transport request is made and the alert is recorded as `skipped` with a safe reason.
+- AgentMail integration uses the fixed official base `https://api.agentmail.to/v0` (not configurable), sends the API key only in the `Authorization: Bearer` header, uses an 8 s timeout, at most 3 attempts with bounded exponential backoff, and a deterministic `Idempotency-Key` (`cloudpulse-alert-<alertId>`). Network/timeout/5xx/short-429 errors retry; auth/validation/invalid-recipient/conflict/send-limit errors do not.
+- Provider responses are classified into safe error codes/details. Raw provider bodies, credentials and `Authorization` values are never persisted, returned or logged; Pino redacts `AGENTMAIL_API_KEY` and API-key/auth fields.
+- Alerts are persisted in a MongoDB outbox with atomic 60 s leases, startup resume and a 30 s sweep; incident delivery runs in the background and never blocks checks. A unique partial index on `dedupeKey` (`<incidentId>:<type>`) plus the deterministic idempotency key prevent duplicate email storms.
+- `accepted` records provider acceptance only (`message_id`, `acceptedAt`); `delivered` is reserved for future webhook delivery evidence and is never inferred from the send response.
 - Alert failure never breaks checks or incident recording (wrapped, logged, swallowed).
 
-Tests: `unit/emailSender.test.ts` (7), `integration/alerts.test.ts` (8).
+Tests: `unit/emailSender.test.ts`, `integration/alerts.test.ts`, `AlertSettingsPage.test.tsx`, E2E unconfigured `skipped` path (all mocked or unconfigured; no real key).
 
 ## 9. Secrets, configuration, and logging
 
 - `.env` and `atlas-credentials.env` are git-ignored and never staged; `.env.example` contains placeholders only.
 - Outside tests, `env.ts` refuses to boot without explicit `MONGODB_URI`, `JWT_ACCESS_SECRET`, and `JWT_REFRESH_SECRET`, requires distinct 32+ char JWT secrets, and forces `COOKIE_SECURE=true` in production. Tests never load `.env` files.
 - The E2E stack generates random JWT secrets in memory per run and never prints or persists them.
-- Pino redacts `authorization`, `cookie`, `x-csrf-token`, `set-cookie`, `password`, `newPassword`, `currentPassword`, `passwordHash`, `accessToken`, `refreshToken` and their one-level nested forms (`LOG_REDACT_PATHS`). Verified against a real Pino instance in `tests/unit/logger.test.ts`.
+- Pino redacts `authorization`, `cookie`, `x-csrf-token`, `set-cookie`, `password`, `newPassword`, `currentPassword`, `passwordHash`, `accessToken`, `refreshToken`, API keys/`AGENTMAIL_API_KEY` and their one-level nested forms (`LOG_REDACT_PATHS`). Verified against a real Pino instance in `tests/unit/logger.test.ts`.
 - Health responses expose only `{ status, service, database }` — no connection strings or env values (asserted in `security.test.ts`).
 - No secrets are printed by setup scripts or logs; the error handler logs error details server-side only.
 
@@ -139,7 +141,7 @@ Tests: `unit/emailSender.test.ts` (7), `integration/alerts.test.ts` (8).
 - **Public registration + `EMAIL_IN_USE`:** registration reveals whether an email exists. Accepted for assessment usability.
 - **Double-submit CSRF** relies on `SameSite` cookies plus Origin validation; it does not use a server-side synchronizer token. Adequate for this cookie model; a same-site subdomain XSS would defeat it.
 - **In-process scheduler:** single instance only; multi-instance requires a lease (noted in Stage 04).
-- **No real SMTP delivery was verified** in this environment; the unconfigured `skipped` path is exercised end-to-end and the configured `sent`/`failed` paths are verified with an injected fake transport.
+- **No real AgentMail delivery was verified** in this environment (`AGENTMAIL_API_KEY` absent); the unconfigured `skipped` path is exercised end-to-end and accepted/failed/retry/outbox paths are verified with mocked `fetch`/injected sender. `delivered` is reserved for future webhook evidence and is currently never set.
 - **CSP applies to API JSON responses via Helmet defaults**; the SPA's own headers depend on the static host (see Stage 10 deployment configuration and `docs/deployment/`).
 - **Browsers other than Chromium** were not exercised in E2E; no CSP nonce/tightening has been verified in a real production host yet.
 
@@ -148,6 +150,6 @@ Tests: `unit/emailSender.test.ts` (7), `integration/alerts.test.ts` (8).
 - [ ] Set `NODE_ENV=production`, strong unique `JWT_ACCESS_SECRET`/`JWT_REFRESH_SECRET`, `MONGODB_URI`, `CLIENT_ORIGIN=https://<vercel-domain>` in the host's secret manager.
 - [ ] Keep `COOKIE_SECURE=true` (enforced in production) and serve only over HTTPS; leave `COOKIE_DOMAIN` empty unless using a parent domain.
 - [ ] Keep `MONITOR_ALLOW_PRIVATE_TARGETS=false`; set `RATE_LIMIT_ENABLED=true`.
-- [ ] Configure `SMTP_*` and `ALERT_EMAIL_ENABLED=true` only with real credentials, then run a test alert and confirm the delivery log shows `sent`.
+- [ ] Configure `AGENTMAIL_API_KEY` only in the server host's secret manager, keep `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to` and `ALERT_EMAIL_ENABLED=true`, then run a test alert, confirm the log is `accepted` (not assumed delivered), and verify actual inbox receipt via the mailbox/AgentMail official API.
 - [ ] Confirm `trust proxy` matches the platform's single proxy hop so rate-limit keys use the real client IP.
 - [ ] Keep `.env` out of version control and rotate secrets after any exposure.

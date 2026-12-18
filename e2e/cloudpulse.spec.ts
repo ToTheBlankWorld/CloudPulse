@@ -171,6 +171,7 @@ test.describe('CloudPulse end-to-end', () => {
     const skippedRow = page.getByRole('row').filter({ hasText: email }).filter({ hasText: 'Skipped' });
     await expect(skippedRow.first()).toBeVisible();
     await expect(skippedRow.first()).toContainText('Test');
+    await expect(skippedRow.first()).toContainText('AGENTMAIL_API_KEY is missing');
 
     // --- Sign out, then protected routes redirect to login ---
     await page.getByRole('button', { name: 'Account menu' }).click();

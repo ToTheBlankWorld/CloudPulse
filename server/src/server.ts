@@ -4,6 +4,11 @@ import { env } from './config/env.js';
 import { logger } from './config/logger.js';
 import { connectDatabase, disconnectDatabase } from './database/connection.js';
 import { monitorScheduler } from './modules/monitoring/scheduler.js';
+import {
+  drainAlertQueue,
+  resumeQueuedAlerts,
+  startAlertOutboxWorker,
+} from './modules/alerts/alerts.service.js';
 
 type ShutdownHook = () => Promise<void> | void;
 
@@ -27,6 +32,30 @@ async function main(): Promise<void> {
   // Background monitoring runs inside the API process (single instance per deployment).
   monitorScheduler.start();
   onShutdown(() => monitorScheduler.stop());
+
+  // Resume any alerts that were queued before the last shutdown/crash, then keep sweeping
+  // for queued alerts whose processing lease expired. Delivery never blocks monitoring.
+  try {
+    const resumed = await resumeQueuedAlerts();
+    if (resumed > 0) logger.info({ count: resumed }, 'Resumed queued alert deliveries');
+  } catch (error) {
+    logger.error(
+      { err: error instanceof Error ? error.name : 'unknown' },
+      'Could not resume queued alerts on startup',
+    );
+  }
+  const stopAlertOutbox = startAlertOutboxWorker();
+  onShutdown(() => stopAlertOutbox());
+  onShutdown(async () => {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      drainAlertQueue(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, 5_000);
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+  });
 
   let shuttingDown = false;
   const shutdown = async (signal: string, exitCode = 0): Promise<void> => {

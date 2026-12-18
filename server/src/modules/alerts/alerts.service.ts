@@ -7,6 +7,7 @@ import { ServiceModel } from '../services/service.model.js';
 import type { PaginationMeta } from '../services/service.service.js';
 import type { IncidentDocument } from '../incidents/incident.model.js';
 import {
+  ALERT_PROCESSING_LEASE_MS,
   AlertModel,
   PENDING_DELIVERY_DETAIL,
   toAlertDto,
@@ -15,18 +16,13 @@ import {
   type AlertDto,
   type AlertType,
 } from './alert.model.js';
-import {
-  getEmailSender,
-  type EmailDeliveryResult,
-  type EmailMessage,
-  type EmailSender,
-} from './email.sender.js';
+import { getEmailSender, type EmailDeliveryResult } from './email.sender.js';
 import type { ListAlertsQuery } from './alert.validators.js';
 
 export interface AlertDeliveryStatus {
   /** True when an email provider is ready to accept messages. */
   configured: boolean;
-  provider: 'smtp' | 'none';
+  provider: 'agentmail' | 'none';
   /** Server-level switch (ALERT_EMAIL_ENABLED). */
   alertsEnabled: boolean;
   /** Honest explanation when delivery is skipped; null when configured. */
@@ -68,7 +64,7 @@ export function getDeliveryStatus(): AlertDeliveryStatus {
   return {
     configured: sender.configured,
     provider: sender.provider,
-    alertsEnabled: env.smtp.alertsEnabled,
+    alertsEnabled: env.agentmail.alertsEnabled,
     skipReason: sender.skipReason,
   };
 }
@@ -105,6 +101,21 @@ function formatDuration(totalSeconds: number): string {
   return `${days}d ${hours % 24}h`;
 }
 
+function formatServiceStatus(status: string | null | undefined): string {
+  switch (status) {
+    case 'operational':
+      return 'Operational';
+    case 'degraded':
+      return 'Degraded';
+    case 'down':
+      return 'Down';
+    case 'paused':
+      return 'Paused';
+    default:
+      return 'Unknown';
+  }
+}
+
 function appLink(path: string): string {
   const base = (env.clientOrigins[0] ?? 'http://localhost:5173').replace(/\/+$/, '');
   return `${base}${path}`;
@@ -116,8 +127,26 @@ interface ComposedEmail {
   html: string;
 }
 
+interface ServiceAlertContext {
+  name: string;
+  status: string | null;
+  lastStatusCode: number | null;
+  lastResponseTimeMs: number | null;
+}
+
+function metricRows(service: ServiceAlertContext): Array<[string, string]> {
+  const rows: Array<[string, string]> = [];
+  if (service.lastStatusCode !== null) {
+    rows.push(['HTTP status', String(service.lastStatusCode)]);
+  }
+  if (service.lastResponseTimeMs !== null) {
+    rows.push(['Response time', `${Math.round(service.lastResponseTimeMs)} ms`]);
+  }
+  return rows;
+}
+
 function detailRow(label: string, value: string): string {
-  return `<tr><td style="padding:4px 12px 4px 0;color:#64748b;font-size:13px;white-space:nowrap;">${escapeHtml(label)}</td><td style="padding:4px 0;color:#0f172a;font-size:13px;">${escapeHtml(value)}</td></tr>`;
+  return `<tr><td style="padding:4px 12px 4px 0;color:#64748b;font-size:13px;white-space:nowrap;vertical-align:top;">${escapeHtml(label)}</td><td style="padding:4px 0;color:#0f172a;font-size:13px;">${escapeHtml(value)}</td></tr>`;
 }
 
 function emailShell(options: {
@@ -127,16 +156,22 @@ function emailShell(options: {
   rows: Array<[string, string]>;
   linkUrl: string;
   linkLabel: string;
+  secondaryUrl: string;
+  secondaryLabel: string;
   footer: string;
 }): string {
   return [
     '<div style="background:#f1f5f9;padding:24px 12px;font-family:Segoe UI,Helvetica,Arial,sans-serif;">',
     '<div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">',
-    `<div style="padding:20px 24px;border-bottom:1px solid #e2e8f0;"><span style="font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:#64748b;font-weight:600;">CloudPulse</span></div>`,
+    '<div style="padding:20px 24px;border-bottom:1px solid #e2e8f0;background:#0f172a;">',
+    '<div style="font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:#94a3b8;font-weight:600;">CloudPulse</div>',
+    '<div style="margin-top:3px;font-size:11px;color:#cbd5e1;">Uptime monitoring alerts</div>',
+    '</div>',
     `<div style="padding:24px;"><div style="display:inline-block;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;background:${options.accent}1a;color:${options.accent};">${escapeHtml(options.heading)}</div>`,
     `<p style="margin:16px 0 12px;font-size:15px;line-height:1.6;color:#0f172a;">${escapeHtml(options.intro)}</p>`,
     `<table style="border-collapse:collapse;margin:8px 0 18px;">${options.rows.map(([label, value]) => detailRow(label, value)).join('')}</table>`,
-    `<p style="margin:0 0 20px;"><a href="${escapeHtml(options.linkUrl)}" style="display:inline-block;padding:9px 16px;border-radius:8px;background:#0f172a;color:#ffffff;font-size:13px;font-weight:600;text-decoration:none;">${escapeHtml(options.linkLabel)}</a></p>`,
+    `<p style="margin:0 0 12px;"><a href="${escapeHtml(options.linkUrl)}" style="display:inline-block;padding:9px 16px;border-radius:8px;background:#0f172a;color:#ffffff;font-size:13px;font-weight:600;text-decoration:none;">${escapeHtml(options.linkLabel)}</a></p>`,
+    `<p style="margin:0 0 18px;font-size:12px;line-height:1.6;"><a href="${escapeHtml(options.secondaryUrl)}" style="color:#0d9488;text-decoration:underline;">${escapeHtml(options.secondaryLabel)}</a></p>`,
     `<p style="margin:0;font-size:12px;line-height:1.6;color:#64748b;">${escapeHtml(options.footer)}</p>`,
     '</div></div></div>',
   ].join('');
@@ -144,38 +179,52 @@ function emailShell(options: {
 
 function composeDownAlert(
   incident: IncidentDocument,
-  serviceName: string,
+  service: ServiceAlertContext,
 ): ComposedEmail {
   const serviceId = String(incident.service);
   const reason = incident.failureReason || 'Service is unreachable';
   const errorType = incident.errorType ?? 'unknown';
   const detectedAt = formatUtc(incident.startedAt);
+  const currentStatus = formatServiceStatus(service.status ?? 'down');
   const link = appLink(`/services/${serviceId}`);
-  const subject = `[CloudPulse] ${serviceName} is down`;
+  const incidentsLink = appLink('/incidents');
+  const subject = `[CloudPulse] ${service.name} is down`;
+  const metrics = metricRows(service);
   const text = [
-    `CloudPulse detected that ${serviceName} is down.`,
+    `CloudPulse detected that ${service.name} is down. A new incident has been opened.`,
     '',
+    `Service: ${service.name}`,
+    `Incident: opened`,
+    `Current status: ${currentStatus}`,
+    `Severity: High`,
     `Reason: ${reason}`,
     `Failure type: ${errorType}`,
-    `Detected at: ${detectedAt}`,
+    ...metrics.map(([label, value]) => `${label}: ${value}`),
+    `Event time (detected): ${detectedAt}`,
     '',
-    `View service: ${link}`,
-    `View incidents: ${appLink('/incidents')}`,
+    `Dashboard: ${link}`,
+    `Incidents: ${incidentsLink}`,
     '',
     'You are receiving this email because email alerts are enabled for your CloudPulse account.',
   ].join('\n');
   const html = emailShell({
     heading: 'Service down',
     accent: '#dc2626',
-    intro: `${serviceName} is down. A new incident has been opened and will update as checks continue.`,
+    intro: `${service.name} is down. A new incident has been opened and will update as checks continue.`,
     rows: [
-      ['Service', serviceName],
+      ['Service', service.name],
+      ['Incident', 'Opened'],
+      ['Current status', currentStatus],
+      ['Severity', 'High'],
       ['Reason', reason],
       ['Failure type', errorType],
-      ['Detected at', detectedAt],
+      ...metrics,
+      ['Event time (detected)', detectedAt],
     ],
     linkUrl: link,
-    linkLabel: 'Open service',
+    linkLabel: 'Open service dashboard',
+    secondaryUrl: incidentsLink,
+    secondaryLabel: 'View all incidents',
     footer:
       'You are receiving this email because email alerts are enabled for your CloudPulse account. Update your preferences in Alert settings.',
   });
@@ -184,41 +233,55 @@ function composeDownAlert(
 
 function composeRecoveryAlert(
   incident: IncidentDocument,
-  serviceName: string,
+  service: ServiceAlertContext,
 ): ComposedEmail {
   const serviceId = String(incident.service);
   const resolvedAt = incident.resolvedAt ?? new Date();
   const duration = formatDuration(incident.durationSec ?? 0);
+  const currentStatus = formatServiceStatus(service.status ?? 'operational');
   const link = appLink(`/services/${serviceId}`);
-  const subject = `[CloudPulse] ${serviceName} recovered`;
+  const incidentsLink = appLink('/incidents');
+  const subject = `[CloudPulse] ${service.name} recovered`;
+  const metrics = metricRows(service);
   const text = [
-    `CloudPulse checks for ${serviceName} are succeeding again. The active incident has been resolved.`,
+    `CloudPulse checks for ${service.name} are succeeding again. The active incident has been resolved.`,
     '',
+    `Service: ${service.name}`,
+    `Incident: resolved`,
+    `Current status: ${currentStatus}`,
+    `Severity: Informational`,
     `First failure: ${incident.failureReason}`,
     `Started at: ${formatUtc(incident.startedAt)}`,
-    `Resolved at: ${formatUtc(resolvedAt)}`,
+    `Event time (resolved): ${formatUtc(resolvedAt)}`,
     `Duration: ${duration}`,
     `Failed checks during incident: ${incident.failureCount}`,
+    ...metrics.map(([label, value]) => `${label}: ${value}`),
     '',
-    `View service: ${link}`,
-    `View incidents: ${appLink('/incidents')}`,
+    `Dashboard: ${link}`,
+    `Incidents: ${incidentsLink}`,
     '',
     'You are receiving this email because recovery emails are enabled for your CloudPulse account.',
   ].join('\n');
   const html = emailShell({
     heading: 'Service recovered',
     accent: '#059669',
-    intro: `${serviceName} is responding normally again. The active incident has been resolved automatically.`,
+    intro: `${service.name} is responding normally again. The active incident has been resolved automatically.`,
     rows: [
-      ['Service', serviceName],
+      ['Service', service.name],
+      ['Incident', 'Resolved'],
+      ['Current status', currentStatus],
+      ['Severity', 'Informational'],
       ['First failure', incident.failureReason],
       ['Started at', formatUtc(incident.startedAt)],
-      ['Resolved at', formatUtc(resolvedAt)],
+      ['Event time (resolved)', formatUtc(resolvedAt)],
       ['Duration', duration],
       ['Failed checks', String(incident.failureCount)],
+      ...metrics,
     ],
     linkUrl: link,
-    linkLabel: 'Open service',
+    linkLabel: 'Open service dashboard',
+    secondaryUrl: incidentsLink,
+    secondaryLabel: 'View all incidents',
     footer:
       'You are receiving this email because recovery emails are enabled for your CloudPulse account. Update your preferences in Alert settings.',
   });
@@ -229,9 +292,10 @@ function composeTestAlert(
   user: UserDocument,
   prefs: AlertPreferences,
   recipient: string,
-  sentAt: Date,
+  eventAt: Date,
 ): ComposedEmail {
   const link = appLink('/settings/alerts');
+  const incidentsLink = appLink('/incidents');
   const subject = '[CloudPulse] Test alert';
   const preferencesSummary = `Email alerts ${prefs.emailEnabled ? 'on' : 'off'} · Down alerts ${
     prefs.notifyOnDown ? 'on' : 'off'
@@ -239,35 +303,45 @@ function composeTestAlert(
   const text = [
     `Hi ${user.name},`,
     '',
-    'This is a test alert from CloudPulse. If you received it, outbound email delivery is working.',
+    'This is a test alert from CloudPulse. It is sent through the same AgentMail path as real incident emails.',
     '',
+    `Service: Test notification`,
+    `Current status: Test`,
+    `Severity: Informational`,
     `Delivery address: ${recipient}`,
     `Account email: ${user.email}`,
-    `Sent at: ${formatUtc(sentAt)}`,
+    `Event time: ${formatUtc(eventAt)}`,
     `Current preferences: ${preferencesSummary}`,
     '',
     `Manage alerts: ${link}`,
+    `Incidents: ${incidentsLink}`,
     '',
-    'Test alerts are recorded in your alert delivery log just like real incident emails.',
+    'Test alerts are recorded in your alert delivery log just like real incident emails. Provider acceptance does not confirm inbox delivery.',
   ].join('\n');
   const html = emailShell({
     heading: 'Test alert',
     accent: '#0d9488',
-    intro: `Hi ${user.name}, this is a test alert from CloudPulse. If you received it, outbound email delivery is working.`,
+    intro: `Hi ${user.name}, this is a test alert from CloudPulse. It is sent through the same AgentMail path as real incident emails.`,
     rows: [
+      ['Service', 'Test notification'],
+      ['Current status', 'Test'],
+      ['Severity', 'Informational'],
       ['Delivery address', recipient],
       ['Account email', user.email],
-      ['Sent at', formatUtc(sentAt)],
+      ['Event time', formatUtc(eventAt)],
       ['Preferences', preferencesSummary],
     ],
     linkUrl: link,
     linkLabel: 'Manage alert settings',
-    footer: 'Test alerts are recorded in your alert delivery log just like real incident emails.',
+    secondaryUrl: incidentsLink,
+    secondaryLabel: 'View incidents',
+    footer:
+      'Test alerts are recorded in your alert delivery log just like real incident emails. AgentMail acceptance does not by itself confirm inbox delivery.',
   });
   return { subject, text, html };
 }
 
-interface DeliverAlertInput {
+interface EnqueueAlertInput {
   ownerId: string;
   serviceId: string | null;
   incidentId: string | null;
@@ -275,22 +349,21 @@ interface DeliverAlertInput {
   recipient: string;
   composed: ComposedEmail;
   dedupeKey: string | null;
-  sender?: EmailSender;
 }
 
 /**
- * Records the alert intent, hands it to the email provider, then persists the real outcome
- * (`sent`, `failed` or `skipped`). A unique partial index on `dedupeKey` makes incident alerts
- * idempotent: a duplicate delivery attempt returns null without sending another email.
+ * Persists an alert in the outbox and, when AgentMail is configured, schedules background
+ * delivery without waiting for the provider. Incident alerts are idempotent through the unique
+ * partial index on `dedupeKey`: a duplicate returns null and never sends another email.
  */
-async function deliverAlert(input: DeliverAlertInput): Promise<AlertDto | null> {
-  const sender = input.sender ?? getEmailSender();
-  const message: EmailMessage = {
-    to: input.recipient,
-    subject: input.composed.subject,
-    text: input.composed.text,
-    html: input.composed.html,
-  };
+async function enqueueAlert(
+  input: EnqueueAlertInput,
+  options: { waitForDelivery?: boolean } = {},
+): Promise<AlertDto | null> {
+  const sender = getEmailSender();
+  const skipReason = sender.configured
+    ? null
+    : (sender.skipReason ?? 'Email delivery is not configured on the server.');
 
   let alert: AlertDocument;
   try {
@@ -302,12 +375,18 @@ async function deliverAlert(input: DeliverAlertInput): Promise<AlertDto | null> 
       channel: 'email',
       recipient: input.recipient,
       subject: input.composed.subject,
-      // Reserved as failed until the provider reports the real outcome, so an interrupted
-      // delivery never leaves behind a record that falsely claims success.
-      status: 'failed',
-      provider: sender.provider,
-      detail: PENDING_DELIVERY_DETAIL,
-      sentAt: null,
+      textBody: input.composed.text,
+      htmlBody: input.composed.html,
+      status: skipReason ? 'skipped' : 'queued',
+      provider: skipReason ? 'none' : sender.provider,
+      detail: skipReason ?? PENDING_DELIVERY_DETAIL,
+      errorCode: null,
+      attemptCount: 0,
+      providerMessageId: null,
+      providerThreadId: null,
+      acceptedAt: null,
+      deliveredAt: null,
+      lockedUntil: null,
       dedupeKey: input.dedupeKey,
     });
   } catch (error) {
@@ -315,31 +394,167 @@ async function deliverAlert(input: DeliverAlertInput): Promise<AlertDto | null> 
     throw error;
   }
 
+  if (skipReason) {
+    return toAlertDto(alert);
+  }
+
+  const processing = scheduleAlertProcessing(String(alert._id));
+  if (!options.waitForDelivery) {
+    return toAlertDto(alert);
+  }
+
+  await processing;
+  const updated = await AlertModel.findById(alert._id);
+  return toAlertDto(updated ?? alert);
+}
+
+/** In-process worker promises keyed by alert id, used for dedupe and graceful drain. */
+const inFlightAlerts = new Map<string, Promise<void>>();
+
+async function processAlertById(alertId: string): Promise<void> {
+  const now = new Date();
+  const claimFilter = {
+    _id: new Types.ObjectId(alertId),
+    status: 'queued',
+    $or: [{ lockedUntil: null }, { lockedUntil: { $lte: now } }],
+  } as QueryFilter<Alert>;
+  const claimed = await AlertModel.findOneAndUpdate(
+    claimFilter,
+    { $set: { lockedUntil: new Date(now.getTime() + ALERT_PROCESSING_LEASE_MS) } },
+    { returnDocument: 'after' },
+  );
+  if (!claimed) return;
+
+  const sender = getEmailSender();
   let result: EmailDeliveryResult;
   try {
-    result = await sender.send(message);
+    result = await sender.send({
+      to: claimed.recipient,
+      subject: claimed.subject,
+      text: claimed.textBody ?? '',
+      html: claimed.htmlBody ?? '',
+      idempotencyKey: `cloudpulse-alert-${String(claimed._id)}`,
+    });
   } catch (error) {
     logger.warn(
-      { err: error instanceof Error ? error.message : 'unknown', alertId: String(alert._id) },
+      {
+        err: error instanceof Error ? error.name : 'unknown',
+        alertId: String(claimed._id),
+      },
       'Unexpected alert delivery error',
     );
     result = {
       status: 'failed',
       provider: sender.provider,
       detail: 'Alert delivery failed unexpectedly.',
+      errorCode: 'UNKNOWN',
+      attempts: 0,
     };
   }
 
-  alert.status = result.status;
-  alert.provider = result.provider;
-  alert.detail = result.detail;
-  alert.sentAt = result.status === 'sent' ? new Date() : null;
-  await alert.save();
-  return toAlertDto(alert);
+  const completedAt = new Date();
+  const update: Record<string, unknown> = {
+    provider: result.provider,
+    detail: result.detail,
+    errorCode: result.errorCode ?? null,
+    attemptCount: result.attempts ?? 0,
+    lockedUntil: null,
+  };
+
+  if (result.status === 'accepted') {
+    update.status = 'accepted';
+    update.acceptedAt = completedAt;
+    update.providerMessageId = result.messageId ?? null;
+    update.providerThreadId = result.threadId ?? null;
+  } else if (result.status === 'skipped') {
+    update.status = 'skipped';
+    update.acceptedAt = null;
+    update.providerMessageId = null;
+    update.providerThreadId = null;
+  } else {
+    update.status = 'failed';
+    update.acceptedAt = null;
+    update.providerMessageId = null;
+    update.providerThreadId = null;
+  }
+
+  await AlertModel.findByIdAndUpdate(claimed._id, { $set: update });
+  if (result.status === 'failed') {
+    logger.warn(
+      {
+        alertId: String(claimed._id),
+        provider: result.provider,
+        errorCode: result.errorCode ?? 'UNKNOWN',
+        attempts: result.attempts ?? 0,
+      },
+      'Alert delivery failed',
+    );
+  }
+}
+
+/** Schedules one outbox alert, deduplicating concurrent work for the same alert id. */
+export function scheduleAlertProcessing(alertId: string): Promise<void> {
+  const existing = inFlightAlerts.get(alertId);
+  if (existing) return existing;
+
+  const task = processAlertById(alertId)
+    .catch((error: unknown) => {
+      logger.error(
+        {
+          alertId,
+          err: error instanceof Error ? error.name : 'unknown',
+        },
+        'Alert outbox processing failed',
+      );
+    })
+    .finally(() => {
+      inFlightAlerts.delete(alertId);
+    });
+  inFlightAlerts.set(alertId, task);
+  return task;
+}
+
+/** Waits until all scheduled in-process alert deliveries settle (used by tests and shutdown). */
+export async function drainAlertQueue(): Promise<void> {
+  while (inFlightAlerts.size > 0) {
+    await Promise.allSettled([...inFlightAlerts.values()]);
+  }
 }
 
 /**
- * Evaluates the owner's preferences and records + delivers an incident email.
+ * Resumes queued alerts — on startup and from the periodic outbox sweep. Alerts with an active
+ * lease are skipped; expired leases are reclaimed so an interrupted send is retried with the same
+ * Idempotency-Key and cannot create a duplicate email.
+ */
+export async function resumeQueuedAlerts(): Promise<number> {
+  const now = new Date();
+  const filter = {
+    status: 'queued',
+    $or: [{ lockedUntil: null }, { lockedUntil: { $lte: now } }],
+  } as QueryFilter<Alert>;
+  const queued = await AlertModel.find(filter).select('_id').sort({ createdAt: 1 }).limit(200).lean();
+  for (const alert of queued) {
+    scheduleAlertProcessing(String(alert._id));
+  }
+  return queued.length;
+}
+
+/** Starts the periodic outbox sweep that reclaims queued/stale alerts. */
+export function startAlertOutboxWorker(intervalMs = 30_000): () => void {
+  const timer = setInterval(() => {
+    void resumeQueuedAlerts().catch((error: unknown) => {
+      logger.error(
+        { err: error instanceof Error ? error.name : 'unknown' },
+        'Alert outbox sweep failed',
+      );
+    });
+  }, Math.max(1_000, intervalMs));
+  timer.unref();
+  return () => clearInterval(timer);
+}
+
+/**
+ * Evaluates the owner's preferences and enqueues an incident email.
  * Returns the recorded alert, or null when the event is filtered out by preferences or was
  * already recorded for this incident.
  */
@@ -356,10 +571,24 @@ export async function notifyIncidentEvent(
   if (type === 'down' && !prefs.notifyOnDown) return null;
   if (type === 'recovery' && !prefs.notifyOnRecovery) return null;
 
-  const composed =
-    type === 'down' ? composeDownAlert(incident, serviceName) : composeRecoveryAlert(incident, serviceName);
+  const service = await ServiceModel.findById(incident.service)
+    .select('name status lastStatusCode lastResponseTimeMs')
+    .lean();
+  const context: ServiceAlertContext = {
+    name: serviceName || service?.name || 'Monitored service',
+    status: service?.status ?? null,
+    lastStatusCode:
+      typeof service?.lastStatusCode === 'number' ? service.lastStatusCode : null,
+    lastResponseTimeMs:
+      typeof service?.lastResponseTimeMs === 'number' ? service.lastResponseTimeMs : null,
+  };
 
-  return deliverAlert({
+  const composed =
+    type === 'down'
+      ? composeDownAlert(incident, context)
+      : composeRecoveryAlert(incident, context);
+
+  return enqueueAlert({
     ownerId: String(user._id),
     serviceId: String(incident.service),
     incidentId: String(incident._id),
@@ -371,8 +600,8 @@ export async function notifyIncidentEvent(
 }
 
 /**
- * Delivers the "service is down" email for a freshly opened incident.
- * Never throws: alert delivery must not affect check processing or incident recording.
+ * Enqueues the "service is down" email for a freshly opened incident without waiting for the
+ * provider. Never throws: alert delivery must not affect check processing or incident recording.
  */
 export async function notifyIncidentDown(
   incident: IncidentDocument,
@@ -390,7 +619,7 @@ export async function notifyIncidentDown(
 }
 
 /**
- * Delivers the "service recovered" email when a failed service passes a check again.
+ * Enqueues the "service recovered" email when a failed service passes a check again.
  * Manual incident resolution intentionally does not send a recovery email.
  */
 export async function notifyIncidentRecovered(
@@ -408,7 +637,10 @@ export async function notifyIncidentRecovered(
   }
 }
 
-/** Records and attempts a test email for the authenticated user, independent of event toggles. */
+/**
+ * Records and delivers a test email for the authenticated user, independent of event toggles.
+ * Waits for the real provider outcome so the UI can report accepted, failed or skipped honestly.
+ */
 export async function sendTestAlert(userId: string): Promise<AlertDto> {
   const user = await UserModel.findById(userId);
   if (!user) {
@@ -418,15 +650,18 @@ export async function sendTestAlert(userId: string): Promise<AlertDto> {
   const recipient = recipientFor(user, prefs);
   const composed = composeTestAlert(user, prefs, recipient, new Date());
 
-  const alert = await deliverAlert({
-    ownerId: String(user._id),
-    serviceId: null,
-    incidentId: null,
-    type: 'test',
-    recipient,
-    composed,
-    dedupeKey: null,
-  });
+  const alert = await enqueueAlert(
+    {
+      ownerId: String(user._id),
+      serviceId: null,
+      incidentId: null,
+      type: 'test',
+      recipient,
+      composed,
+      dedupeKey: null,
+    },
+    { waitForDelivery: true },
+  );
   // Test alerts have no dedupe key, so creation always succeeds or throws.
   return alert!;
 }
