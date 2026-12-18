@@ -40,8 +40,7 @@ function issueTokens(user: UserDocument, jti: string): AuthTokens {
 function addSession(user: UserDocument): string {
   const now = new Date();
   const jti = crypto.randomUUID();
-  user.sessions.push({ jti, createdAt: now, expiresAt: refreshSessionExpiry() });
-  // Drop expired sessions, then cap active sessions to the most recent ones.
+  // Drop expired sessions, then keep the newest existing sessions so the new session fits the cap.
   const active = user.sessions.filter((session) => session.expiresAt.getTime() > now.getTime());
   active.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
   const kept = active.slice(0, MAX_ACTIVE_SESSIONS - 1);

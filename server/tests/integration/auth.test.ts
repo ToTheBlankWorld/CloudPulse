@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../../src/app.js';
+import { MAX_ACTIVE_SESSIONS, UserModel } from '../../src/modules/auth/user.model.js';
 import { TestSession, createAuthenticatedSession, getSetCookie, uniqueUser } from '../helpers.js';
 import { REFRESH_COOKIE } from '../../src/modules/auth/auth.tokens.js';
 
@@ -155,6 +156,66 @@ describe('authentication', () => {
     // The rotated token remains usable.
     const second = await session.post('/api/v1/auth/refresh');
     expect(second.status).toBe(200);
+  });
+
+  it('rejects replay of a consumed refresh token issued by login', async () => {
+    const { user, userId } = await createAuthenticatedSession(app);
+    const loginSession = await new TestSession(app).init();
+    const login = await loginSession.post('/api/v1/auth/login', {
+      email: user.email,
+      password: user.password,
+    });
+    expect(login.status).toBe(200);
+
+    const afterLogin = await UserModel.findById(userId).lean();
+    const loginJtis = (afterLogin?.sessions ?? []).map((session) => session.jti);
+    expect(new Set(loginJtis).size).toBe(loginJtis.length);
+
+    const originalRefresh = loginSession.refreshToken;
+    const refreshed = await loginSession.post('/api/v1/auth/refresh');
+    expect(refreshed.status).toBe(200);
+    expect(loginSession.refreshToken).not.toBe(originalRefresh);
+
+    // The consumed login refresh token must not be accepted a second time.
+    const replay = await request(app)
+      .post('/api/v1/auth/refresh')
+      .set('Cookie', [`cp_refresh=${originalRefresh}`, `cp_csrf=${loginSession.csrfToken}`])
+      .set('X-CSRF-Token', loginSession.csrfToken);
+    expect(replay.status).toBe(401);
+    expect(replay.body.error.code).toBe('REFRESH_INVALID');
+
+    // The rotated token remains usable and no duplicate session ids are stored.
+    const second = await loginSession.post('/api/v1/auth/refresh');
+    expect(second.status).toBe(200);
+    const afterRefresh = await UserModel.findById(userId).lean();
+    const jtis = (afterRefresh?.sessions ?? []).map((session) => session.jti);
+    expect(new Set(jtis).size).toBe(jtis.length);
+  });
+
+  it('caps stored active sessions at MAX_ACTIVE_SESSIONS across repeated logins', async () => {
+    const { user, userId } = await createAuthenticatedSession(app);
+    const sessions: TestSession[] = [];
+    let last: TestSession | null = null;
+
+    for (let index = 0; index < MAX_ACTIVE_SESSIONS + 2; index += 1) {
+      const session = await new TestSession(app).init();
+      const response = await session.post('/api/v1/auth/login', {
+        email: user.email,
+        password: user.password,
+      });
+      expect(response.status).toBe(200);
+      sessions.push(session);
+      last = session;
+    }
+
+    const stored = await UserModel.findById(userId).lean();
+    const jtis = (stored?.sessions ?? []).map((session) => session.jti);
+    expect(jtis).toHaveLength(MAX_ACTIVE_SESSIONS);
+    expect(new Set(jtis).size).toBe(MAX_ACTIVE_SESSIONS);
+
+    // The newest login still works after older sessions are pruned.
+    const refreshed = await last!.post('/api/v1/auth/refresh');
+    expect(refreshed.status).toBe(200);
   });
 
   it('logout clears cookies and invalidates existing access and refresh tokens', async () => {
