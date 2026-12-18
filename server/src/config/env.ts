@@ -47,6 +47,37 @@ const csv = (fallback: string) =>
 const TEST_ACCESS_SECRET = 'test-access-secret-0123456789abcdef0123456789abcdef';
 const TEST_REFRESH_SECRET = 'test-refresh-secret-0123456789abcdef0123456789abcdef';
 
+function normalizeOrigin(value: string | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const url = new URL(candidate);
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns the CORS/CSRF-allowed origins. On Vercel Preview only, the platform-provided
+ * deployment and branch hostnames are trusted so every immutable Preview URL works without
+ * relaxing Production to arbitrary Host headers.
+ */
+export function resolveClientOrigins(
+  configuredOrigins: string[],
+  environment: NodeJS.ProcessEnv = process.env,
+): string[] {
+  const origins = [...configuredOrigins];
+  if (environment.VERCEL_ENV === 'preview') {
+    for (const key of ['VERCEL_URL', 'VERCEL_BRANCH_URL'] as const) {
+      const origin = normalizeOrigin(environment[key]);
+      if (origin) origins.push(origin);
+    }
+  }
+  return Array.from(new Set(origins));
+}
+
 const RawEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().min(1).max(65535).default(5000),
@@ -176,7 +207,7 @@ function buildEnv() {
     isTest,
     isDevelopment: raw.NODE_ENV === 'development',
     port: raw.PORT,
-    clientOrigins: raw.CLIENT_ORIGIN,
+    clientOrigins: resolveClientOrigins(raw.CLIENT_ORIGIN, process.env),
     mongodbUri: raw.MONGODB_URI,
     jwtAccessSecret: raw.JWT_ACCESS_SECRET,
     jwtRefreshSecret: raw.JWT_REFRESH_SECRET,
