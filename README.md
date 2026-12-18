@@ -2,7 +2,7 @@
 
 **CloudPulse** is a cloud and service monitoring dashboard built as a MERN modular monolith. It registers HTTP/HTTPS endpoints, probes them on a real background schedule from the Node.js API process, records every result in MongoDB, opens and resolves incidents automatically, delivers honest email alerts through optional SMTP, and presents availability and response-time analytics in a dark-first operations console.
 
-The repository contains a complete, tested, documented application: React + TypeScript SPA, Express 5 + TypeScript API, MongoDB/Mongoose data layer, an SSRF-safe HTTP monitoring engine, 254 automated tests (178 server, 76 client) plus 2 Playwright end-to-end tests, deployment configuration for Render + Vercel, and the assessment documentation.
+The repository contains a complete, tested, documented application: React + TypeScript SPA, Express 5 + TypeScript API, MongoDB/Mongoose data layer, an SSRF-safe HTTP monitoring engine, 256 automated tests (180 server, 76 client) plus 2 Playwright end-to-end tests, deployment configuration for Render + Vercel, and the assessment documentation.
 
 ![CloudPulse Overview — dark theme](screenshots/03-overview-dark.png)
 
@@ -226,23 +226,35 @@ Run from the repository root.
 
 ## Testing and quality
 
-Latest full validation — 2026-12-18 (Stage 11 final):
+Latest full validation — 2026-12-18 (Stage 11 final + AI-assisted engineering activities):
 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | ✅ server + client |
 | `npm run lint` | ✅ 0 problems |
-| `npm run test:server` | ✅ 15 files, 178 tests |
+| `npm run test:server` | ✅ 15 files, 180 tests |
 | `npm run test:client` | ✅ 16 files, 76 tests |
 | `npm run build` | ✅ server `tsc` + client Vite build |
 | `npm run test:e2e` | ✅ 2 Playwright tests (Chromium) |
 | `npm audit` | ✅ 0 vulnerabilities (last checked Stage 09; dependencies unchanged since) |
 
-- **Server (178 tests / 15 files):** unit tests for the SSRF policy, checker (real loopback server + nock), incident index races, rate limiters, SMTP sender boundary and Pino redaction; integration tests against the real Express app and Mongoose models for health, auth, users, services, monitoring, incidents, analytics, alerts and security.
+- **Server (180 tests / 15 files):** unit tests for the SSRF policy, checker (real loopback server + nock), incident index races, rate limiters, SMTP sender boundary and Pino redaction; integration tests against the real Express app and Mongoose models for health, auth, users, services, monitoring, incidents, analytics, alerts and security. The two tests added on top of the Stage 11 baseline (178) are login-path refresh-replay and active-session-cap regressions from the AI-assisted bug investigation.
 - **Client (76 tests / 16 files):** every page, route guards/path safety, error boundary and 404, auth context, the API client (CSRF bootstrap, single-flight refresh, structured errors), and UI primitives.
 - **E2E (2 Playwright tests):** full journey — register, add a service, check a real local target, open/acknowledge/resolve/reopen incidents, review history and analytics, verify the honest `skipped` test-alert state, sign out/in, session refresh after clearing `cp_access`, 404 handling and unauthenticated deep-link protection — against a built API + built SPA + in-memory MongoDB + controllable target (`scripts/e2e-stack.mjs`). No Atlas, real SMTP or developer `.env` is used.
 
 Details, per-file coverage and the bugs caught while building the E2E stack are in [`docs/testing/testing-strategy.md`](docs/testing/testing-strategy.md).
+
+## AI-assisted engineering activities
+
+Five structured activities were carried out against this repository with **OpenCode** (AI coding agent): an architecture review, a monitoring execution trace, a backend code review, a real bug investigation with fix and regression tests, and a test gap analysis. They are documented in [`docs/engineering/`](docs/engineering/README.md):
+
+- [01 — Architecture review](docs/engineering/01-architecture-review.md)
+- [02 — Monitoring execution trace](docs/engineering/02-monitoring-execution-trace.md)
+- [03 — Backend code review](docs/engineering/03-backend-code-review.md)
+- [04 — Bug investigation & fix](docs/engineering/04-bug-investigation.md) — confirmed and fixed a real login refresh-session defect (`addSession()` stored duplicate session `jti` entries, so a consumed login refresh token could be replayed once with HTTP 200 instead of 401 `REFRESH_INVALID`); added two regression tests (server suite 178 → 180 tests). Fix commit: `55b3745`.
+- [05 — Test gap analysis](docs/engineering/05-test-gap-analysis.md)
+
+**Tool attribution:** OpenCode was the AI coding agent used for these five activities and their findings, fix and reports. **Code0 was not used** to produce them, and no Code0 output is claimed. The separate [`docs/code0/`](docs/code0/README.md) folder contains prepared-but-not-executed Code0 playbooks and independently produced reference material.
 
 ## Deployment
 
@@ -281,6 +293,7 @@ The five assessment activities are prepared in [`docs/code0/`](docs/code0/README
 
 - [API reference](docs/api/api-reference.md) — endpoints, validation, DTOs, auth/CSRF flow, rate limits, error codes
 - [Architecture](docs/architecture/initial-architecture.md) — repository audit, target architecture, data model, key decisions
+- [AI-assisted engineering activities](docs/engineering/README.md) — OpenCode architecture review, monitoring trace, backend review, real bug investigation/fix, test gap analysis
 - [Execution status](docs/development/EXECUTION_STATUS.md) — stage-by-stage record with commits and verification
 - [Testing strategy](docs/testing/testing-strategy.md) — test pyramid, per-file coverage, E2E stack, latest verified run
 - [Security review](docs/security/security-review.md) — trust boundaries, controls, fixes, residual risks

@@ -7,11 +7,11 @@
 | Layer | Tooling | Scope | Files / tests |
 | --- | --- | --- | --- |
 | Server unit | Vitest | SSRF URL/IP policy, HTTP checker against a real local server, incident model races, rate limiters, SMTP sender boundary, log redaction | 6 files / 88 tests |
-| Server integration | Vitest + Supertest + `mongodb-memory-server` | Real Express app + real Mongoose models on an ephemeral MongoDB: health, auth, users, services, monitoring, incidents, analytics, alerts, security | 9 files / 90 tests |
+| Server integration | Vitest + Supertest + `mongodb-memory-server` | Real Express app + real Mongoose models on an ephemeral MongoDB: health, auth, users, services, monitoring, incidents, analytics, alerts, security | 9 files / 92 tests |
 | Client component / unit | Vitest + React Testing Library + jsdom + user-event | Pages (Login, Register, Overview, Services, ServiceDetail, History, Incidents, Analytics, Alert settings, User settings), route guards, error boundary, 404, `apiRequest`/CSRF/refresh client, `AuthProvider`, primitives | 16 files / 76 tests |
 | End-to-end | Playwright (Chromium) | Built SPA + built API + in-memory MongoDB + controllable target endpoint: full user journey and unauthenticated deep-link protection | 1 spec / 2 tests |
 
-**Totals (unchanged since Stage 09):** 178 server tests across 15 files, 76 client tests across 16 files, 2 Playwright E2E tests. (Stage 08 ended at 16 files / 75 client tests; one path-safety test was added in Stage 09, see `docs/code0/05-debug-and-test-writing.md`. Stages 10–11 changed no test code, only configuration, scripts and documentation.)
+**Totals (after the AI-assisted engineering bug fix, 2026-12-18):** 180 server tests across 15 files, 76 client tests across 16 files, 2 Playwright E2E tests. The Stage 11 baseline was 178 server tests (unit 88, integration 90); two integration regression tests were added in `tests/integration/auth.test.ts` for the login refresh-session defect fixed in `55b3745` (see `docs/engineering/04-bug-investigation.md`). Stages 10–11 changed no test code, only configuration, scripts and documentation.
 
 ## 2. Commands
 
@@ -21,7 +21,7 @@ Run from the repository root (`E:\Projects\CloudPulse`). On this Windows machine
 | --- | --- |
 | `npm run typecheck` | `tsc --noEmit` for server and client |
 | `npm run lint` | ESLint 10 flat config over server, client, scripts, e2e and config files |
-| `npm run test:server` | Vitest server suite (15 files, 178 tests) |
+| `npm run test:server` | Vitest server suite (15 files, 180 tests) |
 | `npm run test:client` | Vitest client suite (16 files, 76 tests) |
 | `npm run build` | Builds `server/dist` and the client production bundle (`client/dist`) |
 | `npm run test:e2e` | Runs `npm run build`, then Playwright; Playwright boots `scripts/e2e-stack.mjs` automatically |
@@ -44,7 +44,7 @@ Coverage by file:
 
 | File | Focus |
 | --- | --- |
-| `integration/auth.test.ts` | Register/login, cookie flags, refresh rotation + replay rejection, logout revocation, password change invalidates sessions, rate-limit config |
+| `integration/auth.test.ts` | Register/login, cookie flags, refresh rotation + replay rejection (registration and login paths), active-session cap, logout revocation, password change invalidates sessions, rate-limit config |
 | `integration/users.test.ts` | Profile updates, duplicate email, alert preferences, password change, auth requirements |
 | `integration/services.test.ts` | Owner-scoped CRUD, SSRF URL policy error paths, strict validation/mass assignment, search escaping, filters/sort/pagination |
 | `integration/monitoring.test.ts` | Manual checks, snapshot updates, timeouts, incident open/update/resolve lifecycle, concurrent dedupe, paused 409, history filters/pagination, cascade delete, scheduler claim/skip/overlap |
@@ -161,13 +161,13 @@ Verified on 2026-12-18 with a real run against the built app:
 
 `docs/api/api-reference.md` was written by reading the actual routes, validators, controllers, models and services in `server/src`; `README.md` links to the checks above and labels the demo stack, seed status and unverified deployment honestly.
 
-## 8. Latest verified run (2026-12-18, Stage 11 final)
+## 8. Latest verified run (2026-12-18, Stage 11 final + AI-assisted engineering fix)
 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | ✅ server + client |
 | `npm run lint` | ✅ 0 problems |
-| `npm run test:server` | ✅ 15 files, 178 tests |
+| `npm run test:server` | ✅ 15 files, 180 tests |
 | `npm run test:client` | ✅ 16 files, 76 tests (includes the Stage 09 path-safety test) |
 | `npm run build` | ✅ server `tsc` + client Vite build |
 | `npm run test:e2e` | ✅ 2 tests passed (Chromium) |

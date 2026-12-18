@@ -195,4 +195,20 @@
   - Live Render + Vercel deployment with a real Atlas URI and SMTP credentials; verify the real `X-Forwarded-For` chain (`TRUST_PROXY_HOPS=2`), cookies over HTTPS, monitoring while the instance is awake (free plan sleeps), and a real `sent` alert.
   - `npm run seed` against Atlas when a demo account is wanted.
   - Dependencies unchanged since the Stage 09 `npm audit` (0 vulnerabilities); re-run `npm audit` after any dependency change.
-- **Final status:** Stages 00–11 complete. The CloudPulse repository is a complete, tested, documented MERN application with deployment configuration, a reproducible screenshot pipeline and an honest record of what has and has not been verified externally.
+- **Final status (Stage 11):** Stages 00–11 complete. The CloudPulse repository is a complete, tested, documented MERN application with deployment configuration, a reproducible screenshot pipeline and an honest record of what has and has not been verified externally.
+
+### Stage 12 — AI-Assisted Engineering Activities (OpenCode)
+
+- **Status:** ✅ Completed with **OpenCode** (AI coding agent) on 2026-12-18. **Code0 was not used** for these activities; no Code0 output is claimed, and the Stage 09 honest status above is unchanged.
+- **Deliverables (`docs/engineering/`):**
+  - `01-architecture-review.md` — actual React/Express/MongoDB architecture, auth/authz, scheduler/probe engine, incident/alert lifecycle, analytics, deployment config, strengths and risks.
+  - `02-monitoring-execution-trace.md` — registration → API → persistence → scheduler → probe → classification → checks → incidents → alerts → dashboard trace with files/functions and failure paths.
+  - `03-backend-code-review.md` — validation, authorization, DB ops, errors, async/scheduler, SSRF, dedup, API security; one confirmed defect separated from recommendations.
+  - `04-bug-investigation.md` — pre-fix report written before code changes, then fix + regression tests for the confirmed login refresh-session defect.
+  - `05-test-gap-analysis.md` — suite inventory and prioritised gaps across all required areas.
+  - `README.md` — index, tool disclosure, outcomes, verification and limitations.
+- **Confirmed defect fixed:** `server/src/modules/auth/auth.service.ts::addSession()` stored duplicate session `jti` entries after login, so a consumed login refresh token could be replayed once with HTTP 200 instead of 401 `REFRESH_INVALID`; duplicates also consumed `MAX_ACTIVE_SESSIONS` slots. Fix commit `55b3745`; regression tests added to `server/tests/integration/auth.test.ts` (login-path replay rejection; session cap with unique jtis).
+- **Verification (real runs after fix):** targeted auth tests ✅; `npm run test:server` ✅ 15 files / **180 tests** (baseline 178); `npm run test:client` ✅ 16 files / 76 tests; `npm run typecheck` ✅; `npm run lint` ✅; `npm run build` ✅; `npm run test:e2e` ✅ 2/2 Chromium. Temporary reproduction test was deleted; no `.env` or credential files were read/committed.
+- **Docs updated:** root `README.md` (test counts, AI-assisted engineering section, accurate OpenCode/Code0 attribution, documentation index), `docs/testing/testing-strategy.md` (counts and regression notes), this status file.
+- **Remaining limitations:** recommendations other than the fixed defect were not implemented; test gap items were not implemented beyond the two auth regressions; live SMTP, live Render/Vercel deployment, Atlas seeding, non-Chromium browsers and load/soak remain unverified (unchanged from Stage 11). Genuine Code0 execution remains pending human action as recorded in Stage 09.
+- **Final status:** Stages 00–12 complete. The CloudPulse repository is a complete, tested, documented MERN application with deployment configuration, a reproducible screenshot pipeline, the AI-assisted engineering reports in `docs/engineering/`, and an honest record of what has and has not been verified externally.
