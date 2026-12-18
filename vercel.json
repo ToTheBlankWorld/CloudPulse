@@ -3,7 +3,7 @@
   "git": {
     "deploymentEnabled": false
   },
-  "installCommand": "npm ci",
+  "installCommand": "npm ci --include=dev",
   "buildCommand": "npm run build -w server && npm run build -w client",
   "outputDirectory": "client/dist",
   "functions": {

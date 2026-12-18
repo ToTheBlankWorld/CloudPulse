@@ -132,6 +132,18 @@ async function main() {
     throw new Error('server/dist is missing; run `npm run build -w server` first');
   }
 
+  const vercelConfig = JSON.parse(fs.readFileSync(path.join(repoRoot, 'vercel.json'), 'utf8'));
+  check(
+    'installCommand includes devDependencies when Preview sets NODE_ENV=production',
+    typeof vercelConfig.installCommand === 'string' &&
+      /(?:^|\s)--include=dev(?:\s|$)/.test(vercelConfig.installCommand),
+    String(vercelConfig.installCommand),
+  );
+  check(
+    'automatic Git deployments stay disabled until explicitly enabled for release',
+    vercelConfig.git?.deploymentEnabled === false,
+  );
+
   const tempCwd = fs.mkdtempSync(path.join(os.tmpdir(), 'cloudpulse-vercel-compat-'));
   const mongo = await MongoMemoryServer.create();
   const originalCwd = process.cwd();
