@@ -1,6 +1,6 @@
-# Local Production-Like Validation (Stage 14A), Vercel Compatibility (Stage 14B) and Vercel Preview Verification (Stage 14C)
+# Local Production-Like Validation (Stage 14A), Vercel Compatibility (Stage 14B), Vercel Preview Verification (Stage 14C) and Production Live Verification (Stage 14D)
 
-Date: 2026-12-18 (local run; Stage 14C appended the same day)
+Date: 2026-12-18 (local runs; Stage 14C appended the same day); Stage 14D appended 2026-12-19
 Scope: The Stage 14A section below validates the full CloudPulse stack locally against an
 isolated MongoDB Atlas database and the real AgentMail API using the local
 `.env` configuration. **No Vercel CLI command, project creation, project
@@ -9,7 +9,7 @@ linking or deployment was executed during Stage 14A.** At the time of that run, 
 the same day with no project creation, linking or deployment. Stage 14C (appended at the
 end) subsequently created and linked the `cloudpulse` Vercel project with explicit user
 approval, configured Preview-only environment variables, deployed a Preview and verified
-DB-independent behavior; live DB-backed verification is **blocked** by Atlas TLS rejection.
+DB-independent behavior; live DB-backed verification was **blocked** by Atlas TLS rejection at that time. Stage 14D (appended at the end, 2026-12-19) resolved that blocker, configured Production with explicit user approval, fixed two remaining client issues, and live-verified Production (103/103 API checks, 34/34 browser checks).
 
 ## Environment and isolation
 
@@ -437,7 +437,9 @@ verification remains pending manual project creation by the user.
   executed.** Manual project creation/name by the user was the next required gate; that gate
   was passed in Stage 14C with explicit approval (see below).
 
-## Stage 14C — Vercel Preview deployment & live verification (2026-12-18, BLOCKED by Atlas TLS rejection)
+## Stage 14C - Vercel Preview deployment & live verification (2026-12-18, historical: blocked at the time by Atlas TLS rejection)
+
+> **Update (2026-12-19):** Atlas connectivity was later restored and Stage 14D configured and live-verified Production (see the Stage 14D section at the end). The Preview stable alias remains at `4670d12` with the DB-independent checks below; DB-backed Preview verification was not separately re-run.
 
 **Status: ⚠️ BLOCKED — not passed.** With explicit user approval the `cloudpulse` Vercel
 project was created and linked, Preview-only environment variables were configured, a
@@ -575,11 +577,82 @@ Preview schedule dispatch was **not invoked or evidenced**.
 
 ### Stage 14C outcome and next step
 
-Stage 14C is **blocked**, not passed. Resume after Atlas accepts TLS connections: re-run
-the DB-backed Preview API, browser, AgentMail and schedule verification (with a temporary
-bypass that is revoked afterwards), fix any defects with regression tests and redeploy,
-rerun the full validation suite, then present the Stage 14D gate for separate approval of
-Production environment configuration, Production schedules (currently failing due to
-unconfigured Production env), Git deployment re-enablement and a verified Production
-release. Do not delete the bootstrap Production deployment or modify Production without
-explicit approval.
+Stage 14C was **blocked** at the time, not passed. Under explicit user approval, Stage 14D subsequently configured Production, deployed Releases, fixed the remaining client issues, and passed live Production verification as documented below.
+
+## Stage 14D - Production configuration, fixes & live verification (2026-12-19, PASSED)
+
+**Status: ✅ PASSED.** With explicit user approval Production was configured and released, and live verification against `https://cloudpulse-gilt.vercel.app` passed **103/103 API checks** and **34/34 browser checks** directly without a protection bypass.
+
+### Production environment and isolation
+
+- `vercel env ls --json`: 60 total project entries - **30 Production-scoped** and **30 Preview-scoped**, 4 sensitive each (`MONGODB_URI`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `AGENTMAIL_API_KEY`) and **0 `VITE_*`** keys.
+- Database isolation enforced: local `.env` `cloudpulse`, Preview `cloudpulse_preview`, Production dedicated `cloudpulse_production`. Production has fresh Production-only JWT secrets.
+- Production values verified (secrets never printed): `NODE_ENV=production`, `COOKIE_SECURE=true`, `TRUST_PROXY_HOPS=1`, `RATE_LIMIT_ENABLED=true`, `AUTH_RATE_LIMIT_MAX=30`, `API_RATE_LIMIT_MAX=600`, `MONITOR_ALLOW_PRIVATE_TARGETS=false`, monitoring/outbox limits and schedules (`*/15 * * * *` monitoring, `*/30 * * * *` outbox, jitter 15), `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to`, `ALERT_EMAIL_ENABLED=true`, `CLIENT_ORIGIN=https://cloudpulse-gilt.vercel.app,https://cloudpulse-blankusers-projects.vercel.app`.
+
+### Production deployments and protection
+
+| Item | Verified state |
+| --- | --- |
+| Latest Production deployment | `dpl_AGFG3gbpkzc6R4YCqphtH7Jtowqu`, READY, created 2026-12-19T04:04:56Z, commit `1030424`, URL `https://cloudpulse-oerx5iahe-blankusers-projects.vercel.app`, aliases `https://cloudpulse-gilt.vercel.app` and `https://cloudpulse-blankusers-projects.vercel.app` |
+| Earlier Production releases in stage | `dpl_62HfMtPdj7wHvyhr51hGciGAnBHn` (`c038fad`), `dpl_FAwJVRBJBa1K7pzFjxtoji7PoGVQ` (`0af4f3c`) |
+| Deployment Protection | Still enabled: `ssoProtection.deploymentType = "all_except_custom_domains"`, project `protectionBypass` count 0; Production alias verified directly without bypass |
+| Git deployments | `vercel.json` retains `git.deploymentEnabled: false` |
+| Health | `GET /api/health` `200` with `status: "ok"`, `environment: "production"`, `database: "connected"`, schedule metadata (`*/15` monitor, `*/30` outbox, jitter 15) |
+| Schedules | Both static Production schedules `active`: `cloudpulse-monitor` id `sch_01MA47G84M3WFGTW5SDHW36EFN`, `cloudpulse-alert-outbox` id `sch_01MA47G84K2648WPCYWHBVJR20`, timezone UTC, jitter 15 |
+| Observed dispatch | Real `cloudpulse-monitor` Production dispatch in function logs: 04:00 UTC window executed at 04:11 UTC, MongoDB connected, 29 services claimed/completed, 0 failed. Actual `cloudpulse-alert-outbox` scheduled dispatch not yet observed in logs (endpoint/idempotency/lease covered by tests) |
+
+### Client fixes during Stage 14D
+
+- `c038fad` - mobile overflow fixed by restoring base `grid-cols-1` (`repeat(1, minmax(0,1fr))`) on `grid gap-4` containers; logout refetch burst addressed while retaining `query.reset()`/`cache.remove()` cleanup in `applySession`.
+- `1030424` - logout in-flight abort race fixed: `abortActiveRequests()` + per-request AbortController/session controller in `client/src/services/api.ts`; `logout()` in `client/src/features/auth/auth-context.tsx` awaits `queryClient.cancelQueries()`, calls `abortActiveRequests()`, then `authApi.logout()` in `try/finally` with `applySession(null)`. Regression tests in `client/src/services/api.test.ts` and `client/src/features/auth/auth-context.test.tsx`.
+
+### Production live API verification (103/103)
+
+Run 2026-12-19T04:08:00Z-04:09:48Z against `https://cloudpulse-gilt.vercel.app`; evidence kept in session temp `stage14d-live-api-evidence.json`.
+
+- Health/database connected, honest Hobby schedule metadata, Helmet headers, no `X-Powered-By`, no credential/Mongo/stack leakage.
+- CSRF bootstrap (64-hex token + readable Secure SameSite=Lax cookie), CORS allow for Production origins with credentials, preflight success, disallowed Origin `403 ORIGIN_NOT_ALLOWED`.
+- Unauthenticated `/services` `401 UNAUTHENTICATED`, unknown nested API route JSON `404 NOT_FOUND`, malformed JSON `400 MALFORMED_JSON` without stack, rewritten traversal attempt JSON `404`.
+- Registration returns PublicUser without hashes/tokens; HttpOnly Secure SameSite=Lax access cookie (Path `/`); HttpOnly Secure SameSite=Strict refresh cookie (Path `/api/v1/auth`); CSRF cookie rotation; duplicate registration `409 EMAIL_IN_USE`; strict validation.
+- Login, authenticated `/auth/me`, unauthenticated `/auth/me` `401`, refresh rotation and replay rejection, logout revocation, password-change session revocations.
+- Profile and alert-preference updates, 11 SSRF/URL-policy blocks, cross-user ownership isolation, service CRUD/pause/resume, live manual checks.
+- Incidents open/dedupe/auto-resolve/manual-resolve; analytics exact math and UTC trends; alert honesty (`queued`/dedupe semantics, `deliveredAt: null`).
+- AgentMail test email accepted (provider message id recorded) and independently verified in the `cloudpulse@agentmail.to` inbox via the official API; delivery-log row persisted as `accepted`.
+- Manual-check rate limit hit `429` (30 requests).
+
+### Production live browser verification (34/34)
+
+Run 2026-12-19T04:06:59Z-04:07:52Z across desktop 1366x900, tablet 820x1180 and mobile 390x844; evidence kept in session temp `stage14d-live-browser-evidence.json` with 21 screenshots in `stage14d-browser-evidence/`.
+
+- Signed-out protected route redirects to `/login`; register page and UI registration land on Overview.
+- Authenticated shell has `lang`, title, `main` landmark, labeled primary nav and skip link; first keyboard Tab focuses Skip to content.
+- No desktop horizontal overflow on Overview, Services, History; mobile/tablet overflow checks pass.
+- UI creates two services via Add service dialog; Service detail Check now records operational up (`HTTP 200`) and failing down check with active incident; incident acknowledgement updates badge.
+- Refreshing a nested service route preserves authenticated session and data.
+- History lists both services; Analytics renders computed overview and per-service breakdown.
+- Alert settings UI saves preferences, shows AgentMail ready with delivery address, Send test email reports AgentMail acceptance and records Accepted in delivery log.
+- User settings shows current profile values; profile edit persists across reload; populated Overview and mobile drawer navigation verified.
+- Zero console errors, zero page errors, zero failed same-origin requests, zero unexpected 4xx/5xx responses; only whitelisted signed-out `/auth/me` and `/auth/refresh` 401s were observed.
+
+### Stage 14D full automated validation (commit `1030424`, 2026-12-19)
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | ✅ server + client |
+| `npm run lint` | ✅ 0 problems |
+| `npm run test:server` | ✅ 17 files / **215 tests** |
+| `npm run test:client` | ✅ 16 files / **80 tests** |
+| `npm run build` | ✅ server `tsc` + client Vite production build |
+| `npm run test:e2e` | ✅ 2/2 Playwright tests (Chromium, isolated stack) |
+| `npm run verify:vercel-local` | ✅ **28/28** compatibility checks |
+| Production live API | ✅ **103/103** |
+| Production live browser | ✅ **34/34** |
+| `npm audit --omit=dev` | ✅ 0 vulnerabilities |
+
+### Honest residual items
+
+- Preview stable alias `https://cloudpulse-preview-blankusers-projects.vercel.app` remains at `dpl_3uTN6wZw9LjKFHjokDrMA4iM9iqG` (commit `4670d12`) with earlier 20/22 DB-independent checks; DB-backed Preview verification was not separately re-run after Atlas recovered, and Preview does not include `c038fad`/`1030424`.
+- Actual Production `cloudpulse-alert-outbox` scheduled dispatch has not yet been observed in Vercel logs.
+- Production contains test users/services/checks/incidents/alerts created during verification (cleanup pending); test emails went only to `cloudpulse@agentmail.to`.
+- Atlas development user still has `atlasAdmin`; a least-privilege `readWrite` user scoped to required databases is recommended. Atlas network access remains `0.0.0.0/0` (Hobby has no fixed egress IPs).
+- Provider `message.delivered` webhook evidence is not implemented; `delivered` remains reserved. Non-Chromium browsers and load/soak testing remain unverified.
