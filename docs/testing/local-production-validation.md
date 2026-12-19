@@ -1,13 +1,15 @@
-# Local Production-Like Validation (Stage 14A) and Vercel Compatibility (Stage 14B)
+# Local Production-Like Validation (Stage 14A), Vercel Compatibility (Stage 14B) and Vercel Preview Verification (Stage 14C)
 
-Date: 2026-12-18 (local run)
+Date: 2026-12-18 (local run; Stage 14C appended the same day)
 Scope: The Stage 14A section below validates the full CloudPulse stack locally against an
 isolated MongoDB Atlas database and the real AgentMail API using the local
 `.env` configuration. **No Vercel CLI command, project creation, project
-linking or deployment was executed.** At the time of that Stage 14A run, Stage 14B
+linking or deployment was executed during Stage 14A.** At the time of that run, Stage 14B
 (Vercel-only serverless preparation) had not started; Stage 14B was completed later
-the same day with no project creation, linking or deployment, and its local
-compatibility results are appended in the final section of this document.
+the same day with no project creation, linking or deployment. Stage 14C (appended at the
+end) subsequently created and linked the `cloudpulse` Vercel project with explicit user
+approval, configured Preview-only environment variables, deployed a Preview and verified
+DB-independent behavior; live DB-backed verification is **blocked** by Atlas TLS rejection.
 
 ## Environment and isolation
 
@@ -430,8 +432,154 @@ verification remains pending manual project creation by the user.
   dispatch/CloudEvent delivery and timeout behavior, Atlas connectivity from Vercel
   Functions, production `X-Forwarded-For` behavior for `TRUST_PROXY_HOPS=1`, and
   AgentMail sends from the deployed Vercel origin.
-- **No Vercel project was created, named or linked automatically; no production
+- **No Vercel project was created, named or linked automatically during Stage 14B; no production
   environment variables were set in Vercel; no preview or production deployment was
-  executed.** Manual project creation/name by the user is the next required gate,
-  followed by preview verification before any production deploy with explicit
-  confirmation.
+  executed.** Manual project creation/name by the user was the next required gate; that gate
+  was passed in Stage 14C with explicit approval (see below).
+
+## Stage 14C — Vercel Preview deployment & live verification (2026-12-18, BLOCKED by Atlas TLS rejection)
+
+**Status: ⚠️ BLOCKED — not passed.** With explicit user approval the `cloudpulse` Vercel
+project was created and linked, Preview-only environment variables were configured, a
+Preview deployment was built and published, and DB-independent behavior was verified.
+Live DB-backed verification could not run because MongoDB Atlas rejects TLS handshakes on
+all three cluster shards. Stage 14D/Production configuration and release were not started.
+The one bootstrap Production deployment that Vercel required to unlock Preview is
+intentionally unconfigured/unverified and is **not** a production release.
+
+### Authorization boundaries observed
+
+- Approved and performed: inspect Vercel auth/team; create/link project `cloudpulse`;
+  connect GitHub; root `./`; Node 22+; `npm ci`; configure Preview env vars; deploy and
+  verify Preview; safe fixes with tests; docs; commit/push. The user separately approved
+  **only** the initial bootstrap Production deployment required because Vercel assigns a
+  new project's first deployment to Production.
+- Not performed: Production env configuration (0 Production project entries), verified
+  Production release, DNS/domain changes, deleting projects/deployments, promoting Preview,
+  changing Atlas users/network rules/data, alerts to unrelated recipients, disabling
+  Deployment Protection or other security controls, exposing secrets, or putting secrets
+  in `VITE_*`.
+- Secret handling: API keys, Mongo credentials, JWT secrets, bypass secrets and tokens were
+  never printed, logged, staged or committed. The temporary Vercel automation bypass secret
+  created by the CLI for verification was revoked afterwards.
+
+### Project, GitHub link and deployments
+
+| Item | Verified state |
+| --- | --- |
+| Vercel project | `cloudpulse` (`prj_QyV0pMIAMywQSAuIxZkT4VBLIyUv`), team `blankusers-projects` (`team_ExFOicICAHCUV5eGSydLjwg4`), Hobby plan, framework `vite`, Node `22.x`, root `./`, local repo linked |
+| GitHub link | `ToTheBlankWorld/CloudPulse`, production branch `main` |
+| Git deployment guard | `vercel.json` `"git": { "deploymentEnabled": false }` (commits `977616f`, `d081fd5`) so pushes cannot trigger automatic deployments until release plumbing is explicitly enabled |
+| Preview build fix | `installCommand: "npm ci --include=dev"` (commit `81b46e2`); Preview-scoped `NODE_ENV=production` made plain `npm ci` omit build devDependencies; harness checks 26 → 28 |
+| Preview origin fix | `resolveClientOrigins` (`server/src/config/env.ts`, commit `4670d12`) trusts `VERCEL_URL`/`VERCEL_BRANCH_URL` only when `VERCEL_ENV=preview`; configured `CLIENT_ORIGIN` stays first; Production/development remain explicit; `server/tests/unit/env.test.ts` (3 tests) |
+| Preview deployment | `dpl_3uTN6wZw9LjKFHjokDrMA4iM9iqG`, READY, Preview target, commit `4670d12`, stable alias `https://cloudpulse-preview-blankusers-projects.vercel.app` |
+| Branch Preview deployment | `dpl_DtfcQ16mmXngw2iLjtnCQwkG5Vk4`, READY, Preview target (`target: []`), from local branch `stage14c-preview` at `4670d12`, URL `https://cloudpulse-qikxaprf3-blankusers-projects.vercel.app` |
+| Bootstrap Production deployment | `dpl_7HPAhfNBtYRWmMdKFaBsDmfD8PnP`, READY, URL `https://cloudpulse-8d4cfix92-blankusers-projects.vercel.app`, alias `https://cloudpulse-gilt.vercel.app`; **Production has 0 project env vars**; auto-created Production schedules have failed invocations (monitor: 4/4 failed, error rate 1, avg ~10.9 s); not a release |
+| Deployment Protection | `ssoProtection.deploymentType = "all_except_custom_domains"`; direct Preview request without bypass returns `302` to Vercel SSO; temporary `automation-bypass` revoked (`protectionBypass` count 0) |
+
+### Preview environment and database isolation
+
+- `vercel env ls --json`: **30 project entries, all Preview-scoped**; Production has **0**
+  project entries; no `VITE_*` keys exist.
+- Preview values verified: `NODE_ENV=production`, `LOG_LEVEL=info`, `COOKIE_SECURE=true`,
+  `TRUST_PROXY_HOPS=1`, `RATE_LIMIT_ENABLED=true`, `AUTH_RATE_LIMIT_MAX=30`,
+  `API_RATE_LIMIT_MAX=600`, `MONITOR_ALLOW_PRIVATE_TARGETS=false`,
+  `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to`, `ALERT_EMAIL_ENABLED=true`,
+  `CLIENT_ORIGIN=https://cloudpulse-preview-blankusers-projects.vercel.app`, and schedule/
+  tick/outbox metadata values.
+- Sensitive values (never displayed): `MONGODB_URI` targets the isolated database
+  `/cloudpulse_preview` (never `cloudpulse`); `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET`
+  are fresh and distinct; `AGENTMAIL_API_KEY` is present. `vercel env pull --environment
+  preview` returned `[SENSITIVE]` placeholders for secrets (51 total keys including
+  system/injected keys, zero `VITE_*`).
+
+### Preview static / DB-independent verification (20/22 passed)
+
+Protected-Preview checks passing:
+
+- SPA HTML, built assets and CSS served; baseline static security headers present; no
+  `localhost` or secret markers in HTML/assets.
+- Deep-link and nested-route SPA fallback returns the SPA (`200` HTML), not a Vercel 404.
+- `/api/*` rewrite reaches the Express API/health; health payload shape and redaction
+  correct; Helmet headers present; no `X-Powered-By`.
+- Stable Preview origin and Vercel-provided immutable Preview origin accepted by
+  CORS/CSRF origin checks; disallowed origin rejected with `403 ORIGIN_NOT_ALLOWED`;
+  CORS preflight for the Preview origin works.
+- Unknown nested API route returns JSON `404`; nested `/api/v1/services` reaches Express;
+  path traversal attempt rejected; malformed JSON returns `400 MALFORMED_JSON` without
+  stack trace.
+
+Failures (both caused by unreachable database):
+
+- `GET /api/v1/auth/csrf` returned `503` and no cookie.
+- Direct-origin CSRF check returned `503`.
+
+Health observations through the protected Preview: at `10:23:39Z` and `10:46:01Z`,
+`GET /api/health` returned `503` with `status: "degraded"`, `environment: "production"`,
+`database: "disconnected"`, and honest schedule metadata (`*/15 * * * *` monitoring,
+`*/30 * * * *` outbox, jitter 15, hosted cadence summaries).
+
+### Preview Schedules inspection
+
+`vercel schedules list --user 5oMHBdMJCmZwpzNMYEn4IXo9 --git-branch stage14c-preview --scope blankusers-projects --json`
+returned two static Preview schedules, both `state: "inactive"` (Preview default),
+`timezone: "UTC"`, `jitter: 15`:
+
+| Name | Cron | Target | Id | State |
+| --- | --- | --- | --- | --- |
+| `cloudpulse-monitor` | `*/15 * * * *` | `api/monitor` | `sch_01MA495HVQE5J4CFDAYD1H35NX` | inactive |
+| `cloudpulse-alert-outbox` | `*/30 * * * *` | `api/alert-outbox` | `sch_01MA495HVRQK5QTPS6YQ848GK1` | inactive |
+
+Preview schedule dispatch was **not invoked or evidenced**.
+
+### Atlas TLS blocker (evidence)
+
+- User confirmed: Connect dialog hostname matches `cluster0.gjftomx.mongodb.net` exactly;
+  the `0.0.0.0/0` network rule is Active in that same project; the cluster is running;
+  Atlas Data Explorer can browse collections; user re-saved network access and asked to
+  retry.
+- Diagnostics: SRV shard hosts `ac-vt8xhuf-shard-00-00/01/02.gjftomx.mongodb.net:27017`
+  resolve to `159.41.224.195` / `.179` / `.173`; TCP connects succeed, but TLS handshakes
+  fail with `ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR` (SSL alert 80) on all three shards from
+  the local host, from the Vercel Preview function (`database: "disconnected"`), and from
+  independent external probes. A 15-minute background probe (60 attempts, 10:55–11:11 UTC)
+  and a direct probe at `2026-12-18T11:11:36Z` still failed on all three shards. The Atlas
+  status page was operational. The agent made no Atlas network/user/data changes.
+
+### Items NOT verified because of the Atlas block
+
+- Preview health with `database: "connected"`.
+- CSRF/cookies, registration, login, refresh, logout, profile/password change, ownership
+  isolation, validation and live rate-limit `429`.
+- Service CRUD, monitoring/leases/concurrency, incidents/dedupe/recovery, analytics and
+  live SSRF checks.
+- AgentMail authentication, acceptance, message formatting, idempotency, failure handling,
+  honest statuses and inbox verification from the Preview.
+- Preview schedule dispatch/CloudEvent execution and outbox delivery.
+- Desktop/tablet/mobile live browser flows and screenshots.
+- Prepared live API/browser verification harnesses remain in the session temp folder and
+  are not committed.
+
+### Stage 14C automated validation (commit `4670d12`)
+
+| Check | Result |
+| --- | --- |
+| `npm run typecheck` | ✅ server + client |
+| `npm run lint` | ✅ 0 problems |
+| `npm run test:server` | ✅ 17 files / **215 tests** |
+| `npm run test:client` | ✅ 16 files / 77 tests |
+| `npm run build` | ✅ server `tsc` + client Vite production build |
+| `npm run test:e2e` | ✅ 2/2 Playwright tests (Chromium, isolated stack) |
+| `npm run verify:vercel-local` | ✅ **28/28** compatibility checks (adds `installCommand --include=dev` and `git.deploymentEnabled: false`) |
+| `npm audit` | ✅ 0 vulnerabilities |
+
+### Stage 14C outcome and next step
+
+Stage 14C is **blocked**, not passed. Resume after Atlas accepts TLS connections: re-run
+the DB-backed Preview API, browser, AgentMail and schedule verification (with a temporary
+bypass that is revoked afterwards), fix any defects with regression tests and redeploy,
+rerun the full validation suite, then present the Stage 14D gate for separate approval of
+Production environment configuration, Production schedules (currently failing due to
+unconfigured Production env), Git deployment re-enablement and a verified Production
+release. Do not delete the bootstrap Production deployment or modify Production without
+explicit approval.

@@ -1,6 +1,6 @@
 # CloudPulse — Deployment Guide (Vercel-only)
 
-> **Honest status (updated after Stage 14B, 2026-12-18):** Stage 14B has prepared and locally verified a **Vercel-only serverless architecture**. **No Vercel project has been created, named or linked automatically, no production environment variables have been configured in Vercel, and no preview or production deployment has been executed.** The work stops at the mandatory manual project-creation gate: the user must create/name the Vercel project first, and any later linking/deployment requires explicit user confirmation (with a preview verified before production).
+> **Honest status (updated after Stage 14C, 2026-12-18):** With explicit user approval, the Vercel project `cloudpulse` (team `blankusers-projects`, GitHub `ToTheBlankWorld/CloudPulse`, root `./`, Node 22.x) was created and linked, 30 Preview-only environment variables were configured (Production has 0 project environment variables), and a **Preview deployment is READY** at `https://cloudpulse-preview-blankusers-projects.vercel.app` behind Deployment Protection (`all_except_custom_domains` SSO protection). **Stage 14C live verification is blocked by Atlas TLS rejection:** all three Atlas cluster shards reject TLS with `ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR` (SSL alert 80) from local, Vercel and independent networks, so Preview `/api/health` returns `503 degraded` (`database: "disconnected"`). DB-independent Preview checks passed 20/22 (both failures were DB-unavailable 503s); live auth, monitoring, incidents, analytics, AgentMail, schedule dispatch and browser flows are **not verified**. A bootstrap Production deployment exists only because Vercel assigns a new project's first deployment to Production; it is intentionally unconfigured/unverified and is **not** a production release. Production env vars, DNS/domains, further Production deployments/promotions and deletion remain unapproved — the work stops at the Stage 14D/Production gate. Automatic Git deployments are disabled (`vercel.json` `git.deploymentEnabled: false`), and the temporary automation bypass secret created for verification was revoked while Deployment Protection remains enabled.
 >
 > Stage 14A local production-like validation (isolated Atlas database `cloudpulse_local_test`, genuine AgentMail sends verified through the official API) passed earlier and is preserved in [`docs/testing/local-production-validation.md`](../testing/local-production-validation.md). The obsolete Render Blueprint (`render.yaml`) and client-level Vercel rewrite placeholder (`client/vercel.json`) were removed in Stage 14B; this guide is Vercel-only.
 
@@ -17,7 +17,7 @@ Browser (https://<project>.vercel.app)
                                       api/index.mjs — Vercel Function (Express 5 app)
                                       maxDuration 30 s · no in-process timers · cached Mongo connection
                                                         │  │
-                                                        │  └──► MongoDB Atlas (cloudpulse)
+                                                        │  └──► MongoDB Atlas (Preview: cloudpulse_preview; Production target: cloudpulse)
                                                         │       users, services, checkresults, incidents,
                                                         │       alerts, schedulerun ledger
                                                         │
@@ -63,7 +63,8 @@ Vercel **Schedules** is in beta and uses the `schedule/v1beta` trigger (the succ
 
 | File | Purpose |
 | --- | --- |
-| `vercel.json` | Root Vercel config: `installCommand: "npm ci"`, `buildCommand: "npm run build -w server && npm run build -w client"`, `outputDirectory: "client/dist"`; functions for `api/index.mjs` (maxDuration 30), `api/monitor.mjs` and `api/alert-outbox.mjs` (maxDuration 300, `experimentalTriggers: schedule/v1beta`, `includeFiles` for `server/dist/**` and `server/package.json`); static `schedules` (`cloudpulse-monitor`, `cloudpulse-alert-outbox`); `/api/(.*)` → `/api/index?__path=$1` rewrite; SPA fallback; baseline static response headers |
+| `vercel.json` | Root Vercel config: `git.deploymentEnabled: false` (no automatic Git deployments until release plumbing is approved), `installCommand: "npm ci --include=dev"` (Preview-scoped `NODE_ENV=production` otherwise omits build devDependencies), `buildCommand: "npm run build -w server && npm run build -w client"`, `outputDirectory: "client/dist"`; functions for `api/index.mjs` (maxDuration 30), `api/monitor.mjs` and `api/alert-outbox.mjs` (maxDuration 300, `experimentalTriggers: schedule/v1beta`, `includeFiles` for `server/dist/**` and `server/package.json`); static `schedules` (`cloudpulse-monitor`, `cloudpulse-alert-outbox`); `/api/(.*)` → `/api/index?__path=$1` rewrite; SPA fallback; baseline static response headers |
+| `server/src/config/env.ts` | `resolveClientOrigins` keeps `CLIENT_ORIGIN` first and, **only when `VERCEL_ENV=preview`**, also trusts Vercel-provided `VERCEL_URL` / `VERCEL_BRANCH_URL` origins so immutable Preview URLs work without relaxing Production |
 | `api/index.mjs` | Vercel Function entry for the Express API; imports compiled `server/dist/serverless/api.js` |
 | `api/monitor.mjs` | Private scheduled function; `POST` handler from `createMonitoringScheduleHandler()` |
 | `api/alert-outbox.mjs` | Private scheduled function; `POST` handler from `createOutboxScheduleHandler()` |
@@ -81,18 +82,18 @@ Removed in Stage 14B: `render.yaml` (Render Blueprint) and `client/vercel.json` 
 
 1. GitHub repository `ToTheBlankWorld/CloudPulse` with `main` pushed (HTTPS remote `https://github.com/ToTheBlankWorld/CloudPulse.git`).
 2. MongoDB Atlas cluster (`cluster0.gjftomx.mongodb.net`) and database `cloudpulse`.
-3. A Vercel account/team (current CLI login: `kuro1228` / team `Out-Break`, plan **Hobby**). **Schedules enabled for that team** (Schedules beta) before deploying.
+3. A Vercel account/team (CLI login: `kuro1228` / team `blankusers-projects`, plan **Hobby**). **Schedules enabled for that team** (Schedules beta) before deploying.
 4. Optional: AgentMail API key for the existing `cloudpulse@agentmail.to` inbox, supplied **only as a server-side Vercel environment variable** (never committed, passed on CLI arguments, pasted into chat/screenshots, or exposed to the SPA). Without it alerts are recorded as `skipped` and the UI says **Not configured** — nothing is faked.
 
-> **Hard stop — manual Vercel project creation:** the assistant must **not** run `vercel link`, `vercel project add`, `vercel deploy`, `vercel --prod`, or any project-creation API, and must not create or name a project on the user's behalf. The user manually creates/names the Vercel project first and explicitly confirms before any linking/deployment. After that, deploy a **preview** and verify it before any production deployment with explicit confirmation.
+> **Gate status — Stage 14C (project already created and linked with user approval):** the `cloudpulse` project was created under team `blankusers-projects`, linked to GitHub `ToTheBlankWorld/CloudPulse` (production branch `main`), root directory `./`, framework `vite`, Node `22.x`, and has 30 Preview-only environment variables (Production has 0 project entries). Do not configure Production environment variables, deploy to Production, change DNS/domains, promote Preview, or delete projects/deployments without separate explicit user approval. The bootstrap Production deployment that Vercel required for the first deploy is intentionally unconfigured/unverified and is not a release. After Preview verification passes, Stage 14D requires explicit confirmation for production env setup and deployment.
 
-When the user creates the project in the Vercel dashboard (Add New → Project → import `ToTheBlankWorld/CloudPulse`, branch `main`):
+When the project is created/configured in the Vercel dashboard (Add New → Project → import `ToTheBlankWorld/CloudPulse`, branch `main`):
 
 | Project setting | Value |
 | --- | --- |
 | Root Directory | Repository root (the workspace root containing `vercel.json`, `api/` and both workspaces) |
 | Framework Preset | Other / leave auto-detected defaults; root `vercel.json` defines `installCommand`, `buildCommand` and `outputDirectory` |
-| Install Command | `npm ci` (from `vercel.json`) |
+| Install Command | `npm ci --include=dev` (from `vercel.json`; dev dependencies are required for the build even when Preview sets `NODE_ENV=production`) |
 | Build Command | `npm run build -w server && npm run build -w client` (from `vercel.json`) |
 | Output Directory | `client/dist` (from `vercel.json`) |
 | Node.js version | ≥ 22 (matches `engines`; current project default can stay on the latest 22.x) |
@@ -116,12 +117,12 @@ Set these in the Vercel project settings (dashboard or the CLI after the user ha
 | Variable | Required in production | Recommended value | Notes |
 | --- | --- | --- | --- |
 | `NODE_ENV` | Yes | `production` | Forces `COOKIE_SECURE=true`, hides stack traces, defaults `TRUST_PROXY_HOPS` to `1` |
-| `MONGODB_URI` | Yes (secret) | Atlas URI from Step 1 | Cached connection across warm invocations; failure resets the cached promise and returns 503 on non-health routes |
+| `MONGODB_URI` | Yes (secret) | Atlas URI from Step 1 (`/cloudpulse_preview` in Preview, `/cloudpulse` in Production) | Cached connection across warm invocations; failure resets the cached promise and returns 503 on non-health routes. Preview must never point at `cloudpulse` |
 | `JWT_ACCESS_SECRET` | Yes (secret) | Random 48–96 hex chars | Must differ from refresh secret; ≥ 32 chars |
 | `JWT_REFRESH_SECRET` | Yes (secret) | Random 48–96 hex chars | Rotating either secret invalidates existing sessions |
 | `ACCESS_TOKEN_TTL_SECONDS` | No | `900` | 15-minute access tokens |
 | `REFRESH_TOKEN_TTL_DAYS` | No | `7` | 7-day refresh tokens |
-| `CLIENT_ORIGIN` | Yes | `https://<project>.vercel.app` | Exact production origin, comma-separated allowlist (no trailing slash). Add exact preview origins separately when testing previews |
+| `CLIENT_ORIGIN` | Yes | `https://<project>.vercel.app` | Exact production origin, comma-separated allowlist (no trailing slash). Preview currently uses the stable Preview alias `https://cloudpulse-preview-blankusers-projects.vercel.app`; only when `VERCEL_ENV=preview`, Vercel-provided `VERCEL_URL` / `VERCEL_BRANCH_URL` origins are also trusted |
 | `COOKIE_SECURE` | No | `true` | Also forced in production; leave `COOKIE_DOMAIN` unset for host-only cookies |
 | `COOKIE_DOMAIN` | No | *(unset)* | Do not set a parent domain for `*.vercel.app`; host-only cookies on the same origin |
 | `TRUST_PROXY_HOPS` | No | `1` (or unset in production) | Single Vercel function proxy hop; see [Proxy hops](#7-proxy-hops-and-trust-proxy) |
@@ -151,12 +152,14 @@ Set these in the Vercel project settings (dashboard or the CLI after the user ha
 
 `COOKIE_DOMAIN` is intentionally **not** set: the SPA and API share the Vercel origin, so cookies must stay host-only there.
 
-## 6. Step 3 — Preview verification, then production (only after manual project creation and user confirmation)
+## 6. Step 3 — Preview verification, then production (Production requires separate explicit approval)
 
-Do **not** run any of these steps until the user has manually created/named the Vercel project and explicitly confirmed linking/deployment. Use server-side project environment variables for secrets — never CLI arguments.
+**Current Stage 14C state (2026-12-18, blocked):** the Preview deployment is READY at `https://cloudpulse-preview-blankusers-projects.vercel.app` (deployment `dpl_3uTN6wZw9LjKFHjokDrMA4iM9iqG`, Preview target, commit `4670d12`) and a branch-scoped Preview deployment also exists for the local `stage14c-preview` branch (`https://cloudpulse-qikxaprf3-blankusers-projects.vercel.app`). Deployment Protection is enabled and a direct request without bypass returns `302` to Vercel SSO. DB-independent Preview checks passed 20/22 (SPA/assets/headers/deep links/rewrite/health redaction/CORS/origin rejection/404/traversal/malformed JSON); the 2 failures were both DB-unavailable `503`s. Atlas rejects TLS with SSL alert 80, so DB-backed Preview verification is **not complete** and the production gate has **not** been reached. Preview static schedules `cloudpulse-monitor` and `cloudpulse-alert-outbox` are present with `state: inactive` (Preview default) and no Preview dispatch has been invoked or evidenced. Production has 0 project environment variables and its auto-created bootstrap schedules have failing invocations; Production is unconfigured and unverified.
 
-1. Populate the Vercel project's environment variables from Step 2 for the Preview (and later Production) environments. Set `CLIENT_ORIGIN` to the exact preview origin while validating a preview (Vercel preview URLs are unique per deployment, e.g. `https://<project>-<hash>-<team>.vercel.app`); remember `CLIENT_ORIGIN` is an exact-match allowlist, so an unlisted preview origin receives `403 ORIGIN_NOT_ALLOWED`.
-2. Ensure **Schedules** is enabled for the team, then deploy a **preview** (not production) and wait for the build (`npm ci`, server `tsc`, client Vite build to `client/dist`).
+Do **not** configure Production env vars or deploy/promote to Production without separate explicit user approval. Use server-side project environment variables for secrets — never CLI arguments.
+
+1. Populate the Vercel project's environment variables from Step 2 for the Preview environment (and later, only with approval, Production). Set `CLIENT_ORIGIN` to the exact stable Preview origin while validating a preview (currently `https://cloudpulse-preview-blankusers-projects.vercel.app`); `CLIENT_ORIGIN` is an exact-match allowlist, so an unlisted origin receives `403 ORIGIN_NOT_ALLOWED`. On Vercel Preview only, the server additionally trusts the platform-provided `VERCEL_URL` and `VERCEL_BRANCH_URL` origins (commit `4670d12`) so immutable deployment URLs work; Production and local development stay restricted to explicit `CLIENT_ORIGIN` entries.
+2. Ensure **Schedules** is enabled for the team, then deploy a **preview** (not production) and wait for the build (`npm ci --include=dev`, server `tsc`, client Vite build to `client/dist`).
 3. Verify the preview:
    - `GET https://<preview-origin>/api/health` returns `200` with `database: "connected"` and `schedules.monitoring` / `schedules.alertOutbox` metadata (`*/15 * * * *` / `*/30 * * * *`, `jitterMinutes: 15`, `mode: "scheduled-tick"`).
    - `POST https://<preview-origin>/api/v1/auth/login` without CSRF returns `403 CSRF_INVALID` (the rewrite + Express middleware chain works).
@@ -171,7 +174,8 @@ Do **not** run any of these steps until the user has manually created/named the 
 
 Notes:
 
-- **Preview deployments** use different `*.vercel.app` origins. `CLIENT_ORIGIN` is an exact-match allowlist, so add only the specific preview origin(s) you need (or use the preview origin in Preview-scoped env vars), and remove them when done.
+- **Preview deployments** use different `*.vercel.app` origins. `CLIENT_ORIGIN` is an exact-match allowlist; on Vercel Preview only, `VERCEL_URL` and `VERCEL_BRANCH_URL` origins are also trusted so immutable Preview deployment URLs work. Keep Production restricted to explicit origins and remove temporary preview origins from Production config when done.
+- **Deployment protection and bypasses:** Preview is protected by Vercel Deployment Protection (`all_except_custom_domains`). Verification used a temporary automation bypass secret that was revoked after checks; do not disable protection for convenience.
 - **SPA routing:** the `/((?!api/).*)` rewrite sends every non-`/api` path to `/index.html`; the in-app router handles authenticated deep links, the 404 view and error boundary.
 - **Headers:** `vercel.json` sets `X-Content-Type-Options`, `Referrer-Policy` and `X-Frame-Options` on non-API responses; the API sets its own via Helmet.
 
@@ -194,7 +198,7 @@ Express uses `trust proxy` to decide which `X-Forwarded-For` entry is the client
 4. Verify actual receipt independently: inspect the destination mailbox and/or the AgentMail inbox through the official API (do not delete/archive/reply without authorization). A log row marked `Accepted` is **not** proof of inbox delivery; `Delivered` only appears if provider delivery evidence (`message.delivered` webhook) is ingested, which is not implemented yet.
 5. Trigger a real down/recovery by pausing or pointing a service at an unreachable URL to confirm the `Down` and `Recovery` emails, their content (service/incident/status, HTTP status/response time when available, event time, severity, dashboard link), and their dedupe (one down + one recovery per incident; manual resolution sends no recovery email). Incident alerts are persisted as `queued` and delivered by the private scheduled outbox function (locally by the background worker) with timeout, 3 attempts max, exponential backoff and a deterministic `Idempotency-Key`, so monitoring never waits on AgentMail. On Vercel Hobby, queued delivery can take up to ~45 minutes because of the 30-minute schedule + 15-minute jitter; this is surfaced honestly in `/api/v1/alerts/status`, `/api/health` and the UI.
 6. Without `AGENTMAIL_API_KEY` the same button still works honestly: the row is recorded as `Skipped` with the server's reason (`AGENTMAIL_API_KEY is missing`), and the status card shows **Not configured** / `Provider: none`.
-7. Local confirmation note: Stage 14A verified genuine AgentMail sends and inbox content through the official API against the isolated `cloudpulse_local_test` database; production sends from Vercel have not been exercised because no project/deploy or Vercel env vars exist yet.
+7. Current confirmation note: Stage 14A verified genuine AgentMail sends and inbox content through the official API against the isolated `cloudpulse_local_test` database. Preview-scoped `AGENTMAIL_API_KEY`, `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to` and `ALERT_EMAIL_ENABLED=true` are configured in Vercel, but live AgentMail sends from the deployed Vercel origin are **not verified** because the Preview database connection is blocked by Atlas TLS rejection. Production AgentMail is not configured; sending real alerts from Production is a Stage 14D action requiring separate approval.
 
 ## 9. Step 5 — Post-deploy verification checklist
 
@@ -238,32 +242,45 @@ Manual browser / operations pass:
 - [ ] Scheduled functions: confirm in Vercel dashboard/observability that `cloudpulse-monitor` and `cloudpulse-alert-outbox` runs occur, that a non-CloudEvent request cannot reach them (no public URL), and that duplicate executions with the same `executionId` do not duplicate checks/sends. Check the `schedulerun` ledger and Atlas collections for expected documents.
 - [ ] Billing/limits: confirm the team's Schedules usage stays below the Hobby 5,000 runs/billing period; remember exceeding it blocks scheduled/manual runs until the next period.
 
-## 10. Local validation evidence (Stage 14B + Stage 14A)
+## 10. Validation evidence (Stage 14C + Stage 14B + Stage 14A)
 
-Stage 14B validation was run locally on 2026-12-18 with no Vercel CLI project commands:
+Stage 14C fixes were validated on 2026-12-18 (commit `4670d12`) after Preview deployment work:
 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | ✅ server + client |
 | `npm run lint` | ✅ 0 problems |
-| `npm run test:server` | ✅ 16 files / **212 tests** (includes `server/tests/integration/serverless.test.ts`, 21 tests) |
+| `npm run test:server` | ✅ 17 files / **215 tests** (includes `serverless.test.ts` 21 tests and `env.test.ts` 3 tests) |
 | `npm run test:client` | ✅ 16 files / 77 tests |
 | `npm run build` | ✅ server `tsc` + client Vite production build |
 | `npm run test:e2e` | ✅ 2/2 Playwright tests (Chromium, isolated stack) |
-| `npm run verify:vercel-local` | ✅ **26/26** compatibility checks against actual `api/index.mjs`, `api/monitor.mjs`, `api/alert-outbox.mjs` and ephemeral MongoDB |
+| `npm run verify:vercel-local` | ✅ **28/28** compatibility checks (adds `installCommand --include=dev` and `git.deploymentEnabled: false` assertions) |
 | `npm audit` | ✅ 0 vulnerabilities |
 
 The compatibility harness (`scripts/verify-vercel-local.mjs`) simulates the `vercel.json` `/api/*` rewrite, sets all runtime env explicitly in a temp directory (never reads `.env`), imports the real compiled entry points, and verifies health/schedule metadata, traversal rejection, CORS allow/deny/preflight, CSRF/cookies, nested CRUD/query preservation, invalid CloudEvent `400`/valid `200`, duplicate `executionId` skipped, concurrent monitoring invocations claiming a due service exactly once, outbox queued → honest `skipped`/`deliveredAt: null`, duplicate outbox `executionId` not processing newly queued alerts, rate limiting `429` and the JSON `404` envelope.
 
-**`vercel dev --local` limitation:** running `vercel dev --local` (and local schedule invocation through the CLI) failed on this Windows host with `EPERM` creating a symlink under `C:\Users\Ares\AppData\Local\com.vercel.cli\Cache\builders-vlt\...` (no `SeCreateSymbolicLinkPrivilege`). This is an environment limitation, not an application or linking failure; no project was linked and any `.vercel` metadata was removed. Local compatibility was exercised through the non-linking harness above and the full test suites; real Vercel CLI preview/production verification remains pending the user's manual project creation.
+### Stage 14C Preview verification (partial — blocked by Atlas TLS rejection)
+
+- **Deployed Preview verified (DB-independent, via protection bypass):** 20/22 checks passed. Passing: SPA HTML/assets/CSS served, baseline security headers, no localhost/secret markers in HTML/assets, deep-link and nested-route SPA fallback, `/api/*` rewrite reaches Express, health payload shape/redaction/honest DB state, Helmet headers/no `X-Powered-By`, stable and immutable Preview origins accepted by CORS/CSRF origin checks, disallowed origin rejected `403 ORIGIN_NOT_ALLOWED`, CORS preflight for the Preview origin, unknown nested API route returns JSON 404, nested `/api/v1/services` reaches Express, traversal rejected, malformed JSON `400 MALFORMED_JSON` without stack.
+- **Failures (DB-dependent only):** `GET /api/v1/auth/csrf` returned `503` with no cookie and a direct-origin CSRF check returned `503`; `/api/health` returned `503` with `{"status":"degraded","environment":"production","database":"disconnected"}`. These are consequences of the Atlas TLS block, not static/rewrite failures.
+- **Preview environment:** 30 project variables target Preview only; Production has 0 project entries; no `VITE_*` keys. Preview uses `NODE_ENV=production`, `COOKIE_SECURE=true`, `TRUST_PROXY_HOPS=1`, `RATE_LIMIT_ENABLED=true`, `AUTH_RATE_LIMIT_MAX=30`, `API_RATE_LIMIT_MAX=600`, `MONITOR_ALLOW_PRIVATE_TARGETS=false`, `CLIENT_ORIGIN=https://cloudpulse-preview-blankusers-projects.vercel.app`, `MONGODB_URI` path `/cloudpulse_preview` and distinct JWT secrets (values never displayed). Sensitive values are write-only in Vercel; `vercel env pull` returns `[SENSITIVE]` placeholders.
+- **Preview Schedules:** CLI inspection (`vercel schedules list --user 5oMHBdMJCmZwpzNMYEn4IXo9 --git-branch stage14c-preview --scope blankusers-projects --json`) shows two static Preview schedules: `cloudpulse-monitor` (`*/15 * * * *`, UTC, jitter 15, target `api/monitor`, id `sch_01MA495HVQE5J4CFDAYD1H35NX`) and `cloudpulse-alert-outbox` (`*/30 * * * *`, UTC, jitter 15, target `api/alert-outbox`, id `sch_01MA495HVRQK5QTPS6YQ848GK1`). Both are `state: inactive` (Preview default). Preview schedule dispatch has not been invoked or evidenced.
+- **Atlas TLS blocker (evidence):** shard hosts `ac-vt8xhuf-shard-00-00/01/02.gjftomx.mongodb.net:27017` resolve to `159.41.224.195` / `.179` / `.173`; TCP connects but TLS handshakes fail with `ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR` (SSL alert 80) on all three shards from the local host, from the Vercel Preview function, and from independent external probes. A 15-minute background TLS probe (60 attempts, 10:55–11:11 UTC) plus a direct probe at 11:11:36 UTC still failed after the user re-saved Atlas network access and confirmed the hostname matches the Connect dialog, the `0.0.0.0/0` rule is Active in the same project, the cluster is running, and Data Explorer works. Atlas status page was operational. The agent did not modify Atlas network rules, users or data.
+- **Not verified because of the block:** `database: "connected"`, CSRF/cookies, auth register/login/refresh/logout, service CRUD/ownership, monitoring/leases/concurrency, incidents/dedupe/recovery, analytics, live SSRF checks, rate-limit `429` on Preview, AgentMail acceptance/inbox/format/idempotency/failure/statuses, Preview schedule dispatch, and desktop/tablet/mobile browser flows/screenshots. Live verification harnesses were prepared outside the repository (not committed).
+- **Production bootstrap state (not a release):** deployment `dpl_7HPAhfNBtYRWmMdKFaBsDmfD8PnP` (`https://cloudpulse-gilt.vercel.app`) is READY but has no project environment variables; its auto-created Production schedules have recorded failed invocations (for example the Production monitor schedule recorded 4/4 failed invocations with average duration ~10.9 s). Do not treat this as a production release; resolve at Stage 14D with separate approval.
+- **Deployment Protection:** `ssoProtection.deploymentType = "all_except_custom_domains"`; an unauthenticated Preview request returned `302` to Vercel SSO after the temporary bypass was revoked (project `protectionBypass` count 0).
+
+Stage 14B validation (historical) was run locally on 2026-12-18 with no Vercel CLI project commands: 212 server tests (16 files), 77 client tests, 2/2 E2E, 26/26 `verify:vercel-local`, `npm audit` 0 vulnerabilities.
+
+**`vercel dev --local` limitation:** running `vercel dev --local` (and local schedule invocation through the CLI) failed on this Windows host with `EPERM` creating a symlink under `C:\Users\Ares\AppData\Local\com.vercel.cli\Cache\builders-vlt\...` (no `SeCreateSymbolicLinkPrivilege`). Local compatibility was exercised through the non-linking harness above and the full test suites; real cloud Preview static/rewrite checks were subsequently verified in Stage 14C.
 
 Stage 14A (historical, still valid evidence for the shared application code and AgentMail integration) passed locally against isolated Atlas database `cloudpulse_local_test`: 27/27 DB/index checks, 100/100 strict API/security checks, 55/56 controlled-target harness (sole failure a transient Atlas connection, corrected by standalone direct-DB verification 11/11), 73/73 browser checks, 16 genuine AgentMail inbox messages verified via the official API, outbox resume `queued → accepted`, failed invalid-key record with no message sent, and `deliveredAt: null` everywhere. Full details in [`docs/testing/local-production-validation.md`](../testing/local-production-validation.md).
 
-**Not yet verified because no Vercel project/deploy exists:** actual Vercel build/project linking, preview deployment and Vercel `/api/*` rewrite proxy in the cloud, real Vercel Schedules dispatch/CloudEvent delivery and function timeout behavior, Atlas access from Vercel Functions, production `X-Forwarded-For` behavior for `TRUST_PROXY_HOPS=1`, and AgentMail sends from the deployed Vercel origin. Genuine AgentMail sends and inbox presence were verified locally in Stage 14A via the official API; provider `message.delivered` webhook evidence for the `delivered` status is still not implemented or verified.
+**Still not verified on Vercel (Stage 14C blocked; resume after Atlas TLS is fixed):** DB-connected Preview health/CSRF/auth, live monitoring/incidents/analytics/SSRF/rate limits, AgentMail sends from Vercel, real Preview Schedules dispatch/CloudEvent delivery, browser desktop/tablet/mobile flows, and production `X-Forwarded-For` behavior for `TRUST_PROXY_HOPS=1`. Genuine AgentMail sends and inbox presence were verified locally in Stage 14A via the official API; provider `message.delivered` webhook evidence for the `delivered` status is still not implemented or verified.
 
 ## 11. Rollback and operations
 
-- **Code rollback:** revert the offending commit on `main` and push; Vercel redeploys the previous commit automatically. Vercel also supports instant rollback to a previous deployment in the dashboard. Promoting or rolling back a deployment applies that deployment's schedules.
+- **Code rollback:** automatic Git deployments are currently disabled (`vercel.json` `git.deploymentEnabled: false`). Revert the offending commit on `main` and push, then deploy explicitly (or re-enable Git deployments only when release plumbing is approved). Vercel also supports instant rollback to a previous deployment in the dashboard. Promoting or rolling back a deployment applies that deployment's schedules.
 - **Env change rollback:** update the variable in the Vercel project settings and redeploy (env changes apply to new deployments). Rotating `JWT_ACCESS_SECRET` / `JWT_REFRESH_SECRET` immediately invalidates all existing sessions.
 - **Database:** Atlas indexes (unique email, unique partial active incident, unique partial alert dedupe key, outbox scan index, `schedulerun` unique `(schedule, executionId)` TTL 7 days, TTL check retention) are created by Mongoose when models connect; verify they exist after the first deploy and before schema-changing releases. Enable Atlas backups or take a manual snapshot before schema-changing releases.
 - **Logs:** Vercel captures function runtime logs (Pino JSON). `LOG_LEVEL=info` is a sensible default. Never lower the Pino redaction list.
@@ -274,11 +291,11 @@ Stage 14A (historical, still valid evidence for the shared application code and 
 
 | Limitation | Impact / mitigation |
 | --- | --- |
-| Manual Vercel project creation pending | No project exists/linked, no env vars set in Vercel, no deploy. User must manually create/name the project first; then link/preview/verify/prod with explicit confirmation. |
+| Preview live verification blocked by Atlas TLS rejection | Vercel project `cloudpulse` exists with a READY Preview deployment and Preview-only env (isolated `cloudpulse_preview` DB), but Atlas rejects TLS on all shards (`ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR`, SSL alert 80), so Preview health is `503 degraded`/`database: "disconnected"` and live API/browser/AgentMail/schedule verification is incomplete. Bootstrap Production deployment exists but is unconfigured/unverified (not a release); its schedules are failing. Resolve Atlas connectivity before Stage 14D. |
 | Vercel Hobby schedule cadence | Monitoring is best-effort ~15–30 minutes (`*/15` + 15 min jitter); outbox delivery can lag ~45 minutes (`*/30` + 15 min jitter). Shorter service intervals are not honored hosted; surfaced in health/status/UI notices. |
 | Schedules Beta + Hobby run budget | Schedules must be enabled for the team or deploy fails; function targets are not retried; duplicate/late runs possible (deduped by `executionId`, leases and idempotency keys); exceeding 5,000 runs/billing period blocks runs until next period. Default schedules already use ~4.3–4.5k/month. |
 | In-memory rate-limit store | Limits are per function instance/isolate and reset on cold starts/deploys; not shared across concurrent serverless instances. Use an edge/WAF/shared store limiter for stricter global limits. |
-| `vercel dev --local` not runnable on this Windows host | CLI cache symlink `EPERM`; actual handlers verified by `verify:vercel-local` + Vitest suites. Real preview verification remains required after manual project creation. |
+| `vercel dev --local` not runnable on this Windows host | CLI cache symlink `EPERM`; actual handlers verified by `verify:vercel-local` + Vitest suites. Cloud Preview static/rewrite checks were verified in Stage 14C; DB-backed live verification is blocked by Atlas TLS rejection. |
 | `0.0.0.0/0` on the development Atlas cluster | Restrict network access for production; Vercel Hobby has no fixed egress IPs, so fixed allowlisting requires a plan/feature that provides static egress or PrivateLink. |
 | No re-authentication for email change | A stolen session can change the account email; see `docs/security/security-review.md` residual risks. |
 | No per-account login lockout / CAPTCHA | IP rate limits bound abuse; add account lockout or a CAPTCHA if exposed at scale. |
@@ -289,8 +306,8 @@ Stage 14A (historical, still valid evidence for the shared application code and 
 
 ## 13. Security go-live checklist
 
-- [ ] User manually created/named the Vercel project, explicitly confirmed linking/deployment, and Schedules is enabled for the team (`schedule/v1beta` requires it).
-- [ ] A preview deployment was verified (health + schedule metadata, CSRF/CORS/cookies, SPA deep links, scheduled function observability) **before** any production deployment, with explicit user confirmation for production.
+- [ ] Vercel project exists with Preview/Production env configured appropriately and Schedules enabled for the team (`schedule/v1beta` requires it). (Stage 14C: project exists with 30 Preview-only vars; Production has 0 project vars — Stage 14D gate.)
+- [ ] Preview deployment was verified (health + schedule metadata, CSRF/CORS/cookies, SPA deep links, scheduled function observability) **before** any production deployment, with explicit user confirmation for production. (Stage 14C: only DB-independent Preview checks passed; blocked by Atlas TLS rejection — not complete.)
 - [ ] All environment variables are server-side in the Vercel project; **no secrets in `VITE_*`**; `VITE_API_BASE_URL` is relative `/api/v1` or unset.
 - [ ] `NODE_ENV=production` (stack traces hidden, secure cookies forced), `MONITOR_ALLOW_PRIVATE_TARGETS=false`, `RATE_LIMIT_ENABLED=true`.
 - [ ] `JWT_ACCESS_SECRET` and `JWT_REFRESH_SECRET` are distinct, random, ≥ 32 chars.
