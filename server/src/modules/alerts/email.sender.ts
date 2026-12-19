@@ -56,15 +56,28 @@ export function agentMailSkipReason(config: AgentMailConfig): string | null {
 }
 
 /**
- * Builds the email provider boundary for CloudPulse alerts.
- * Without an AgentMail API key every send resolves honestly to `skipped`.
+ * Transactional signup email is independent of ALERT_EMAIL_ENABLED: disabling alert
+ * notifications must not prevent account verification codes from being delivered.
  */
-export function createEmailSender(
-  agentmail: AgentMailConfig,
-  options: AgentMailSenderOptions = {},
-): EmailSender {
-  const skipReason = agentMailSkipReason(agentmail);
+export function agentMailTransactionalSkipReason(config: AgentMailConfig): string | null {
+  const apiKey = config.apiKey.trim();
+  if (!apiKey) {
+    return 'AgentMail is not configured on the server (AGENTMAIL_API_KEY is missing).';
+  }
+  if (/\s/.test(apiKey)) {
+    return 'AGENTMAIL_API_KEY is malformed on the server.';
+  }
+  if (!config.inboxId.trim()) {
+    return 'AGENTMAIL_INBOX_ID is not configured on the server.';
+  }
+  return null;
+}
 
+function buildAgentMailSender(
+  agentmail: AgentMailConfig,
+  skipReason: string | null,
+  options: AgentMailSenderOptions,
+): EmailSender {
   if (skipReason) {
     return {
       provider: 'none',
@@ -109,7 +122,7 @@ export function createEmailSender(
         }
         logger.warn(
           { provider: 'agentmail', errorCode: result.errorCode, attempts: result.attempts },
-          'AgentMail alert delivery failed',
+          'AgentMail delivery failed',
         );
         return {
           status: 'failed',
@@ -124,7 +137,7 @@ export function createEmailSender(
             provider: 'agentmail',
             errorType: error instanceof Error ? error.name : 'unknown',
           },
-          'Unexpected AgentMail alert delivery error',
+          'Unexpected AgentMail delivery error',
         );
         return {
           status: 'failed',
@@ -138,22 +151,65 @@ export function createEmailSender(
   };
 }
 
-let activeSender: EmailSender = createEmailSender(env.agentmail);
-
-/** The sender used for all outbound alert email. */
-export function getEmailSender(): EmailSender {
-  return activeSender;
+/**
+ * Builds the email provider boundary for CloudPulse alerts.
+ * Without an AgentMail API key every send resolves honestly to `skipped`.
+ */
+export function createEmailSender(
+  agentmail: AgentMailConfig,
+  options: AgentMailSenderOptions = {},
+): EmailSender {
+  return buildAgentMailSender(agentmail, agentMailSkipReason(agentmail), options);
 }
 
 /**
- * Replaces the active sender. Used by tests to simulate provider outcomes at the email boundary;
+ * Builds the provider boundary for transactional account emails (signup OTPs).
+ * It requires AgentMail credentials but not ALERT_EMAIL_ENABLED.
+ */
+export function createOtpEmailSender(
+  agentmail: AgentMailConfig,
+  options: AgentMailSenderOptions = {},
+): EmailSender {
+  return buildAgentMailSender(agentmail, agentMailTransactionalSkipReason(agentmail), options);
+}
+
+let activeSender: EmailSender = createEmailSender(env.agentmail);
+let activeOtpSender: EmailSender = createOtpEmailSender(env.agentmail);
+let senderOverride: EmailSender | null = null;
+let otpSenderOverride: EmailSender | null = null;
+
+/** The sender used for all outbound alert email. */
+export function getEmailSender(): EmailSender {
+  return senderOverride ?? activeSender;
+}
+
+/** The sender used for account verification email. */
+export function getOtpEmailSender(): EmailSender {
+  return otpSenderOverride ?? senderOverride ?? activeOtpSender;
+}
+
+/**
+ * Replaces the active sender for tests to simulate provider outcomes at the email boundary;
  * production code relies on the sender built from environment configuration.
  */
 export function setEmailSender(sender: EmailSender): void {
-  activeSender = sender;
+  senderOverride = sender;
 }
 
-/** Restores the sender built from the current environment's AgentMail settings. */
+/** Replaces only the transactional OTP sender (used by isolated local stacks and tests). */
+export function setOtpEmailSender(sender: EmailSender): void {
+  otpSenderOverride = sender;
+}
+
+/** Clears only the transactional OTP sender override, keeping any alert sender override. */
+export function resetOtpEmailSender(): void {
+  otpSenderOverride = null;
+}
+
+/** Restores the senders built from the current environment's AgentMail settings. */
 export function resetEmailSender(): void {
+  senderOverride = null;
+  otpSenderOverride = null;
   activeSender = createEmailSender(env.agentmail);
+  activeOtpSender = createOtpEmailSender(env.agentmail);
 }

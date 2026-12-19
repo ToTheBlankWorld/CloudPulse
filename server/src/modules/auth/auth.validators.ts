@@ -33,6 +33,16 @@ export const loginSchema = z
   })
   .strict();
 
+export const verifyRegistrationSchema = z
+  .object({
+    email: emailSchema,
+    otp: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, 'Enter the 6-digit verification code'),
+  })
+  .strict();
+
 export const updateProfileSchema = z
   .object({
     name: z.string().trim().min(2, 'Name must be at least 2 characters').max(80).optional(),
@@ -64,6 +74,7 @@ export const changePasswordSchema = z
   });
 
 export type RegisterInput = z.infer<typeof registerSchema>;
+export type VerifyRegistrationInput = z.infer<typeof verifyRegistrationSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type UpdateProfileInput = z.infer<typeof updateProfileSchema>;
 export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;

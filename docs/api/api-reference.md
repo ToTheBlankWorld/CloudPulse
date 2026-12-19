@@ -43,6 +43,7 @@ Every paginated list (`GET /services`, `GET /monitoring/checks`, `GET /services/
 | --- | --- | --- |
 | 400 | `INVALID_IDENTIFIER` | Path id is not a valid 24-hex ObjectId |
 | 400 | `MALFORMED_JSON` | Request body is not valid JSON |
+| 400 | `OTP_INVALID` | Signup verification code is missing, wrong or expired; wrong codes include `details.attemptsRemaining` |
 | 401 | `UNAUTHENTICATED` | Missing, expired or revoked `cp_access` cookie (or `tokenVersion` mismatch) |
 | 401 | `INVALID_CREDENTIALS` | Login with a wrong email or password |
 | 401 | `INVALID_PASSWORD` | Password change with a wrong current password |
@@ -61,7 +62,12 @@ Every paginated list (`GET /services`, `GET /monitoring/checks`, `GET /services/
 | 415 | `UNSUPPORTED_MEDIA_TYPE` | Unsupported request body charset/encoding |
 | 422 | `VALIDATION_ERROR` | Zod or Mongoose validation failure; `details` lists `{ path, message }` |
 | 429 | `RATE_LIMITED` | Any limiter described in [§3](#3-rate-limits) was exceeded |
+| 429 | `OTP_COOLDOWN` | A signup verification code was requested too soon; `details.retryAfterSeconds` says when a resend is allowed |
+| 429 | `OTP_TOO_MANY_ATTEMPTS` | Too many wrong signup verification codes; request a new code after the resend cooldown |
 | 500 | `INTERNAL_ERROR` | Unexpected server error; generic message only |
+| 500 | `REGISTRATION_FAILED` | Pending signup could not be persisted while starting verification |
+| 503 | `EMAIL_UNAVAILABLE` | Transactional AgentMail sender is not configured, so signup verification cannot start |
+| 503 | `EMAIL_DELIVERY_FAILED` | AgentMail did not accept the signup verification email; the pending signup is discarded |
 
 ### Health
 
@@ -128,7 +134,7 @@ Limits key on the client IP (respecting `trust proxy`) and return `429 { "error"
 | Limiter | Where | Window | Default limit | Env override |
 | --- | --- | --- | --- | --- |
 | API | All `/api/v1` routes | 15 min | 600 | `API_RATE_LIMIT_MAX` |
-| Auth | `POST /auth/register`, `POST /auth/login`, `PATCH /users/me/password` | 15 min | 30 | `AUTH_RATE_LIMIT_MAX` |
+| Auth | `POST /auth/register`, `POST /auth/register/verify`, `POST /auth/login`, `PATCH /users/me/password` | 15 min | 30 | `AUTH_RATE_LIMIT_MAX` |
 | Manual check | `POST /services/:id/check` | 1 min | 20 (fixed) | — |
 | Test alert | `POST /alerts/test` | 15 min | 5 (fixed) | — |
 
@@ -146,7 +152,7 @@ Returns the current double-submit token (and sets `cp_csrf` if it was missing).
 
 ### `POST /auth/register`
 
-Rate-limited by the auth limiter. Sets `cp_access`, `cp_refresh` and a fresh `cp_csrf` cookie on success.
+Rate-limited by the auth limiter. **Starts** email-OTP verification: it stores a pending signup challenge and sends a 6-digit code through AgentMail to the submitted address, but does **not** create a user or session and sets no auth cookies.
 
 Request body (strict):
 
@@ -156,10 +162,35 @@ Request body (strict):
 | `email` | string | trimmed, lowercased, valid email, ≤ 254 characters |
 | `password` | string | 8–72 characters, at least one letter and one digit |
 
-- **201** `{ "user": PublicUser }`
+- **202** `{ "verificationRequired": true, "email": string, "expiresAt": ISO-8601, "resendAvailableAt": ISO-8601 }`
 - **409** `EMAIL_IN_USE` — email already registered
 - **422** `VALIDATION_ERROR` — including unknown extra fields
 - **429** `RATE_LIMITED`
+- **429** `OTP_COOLDOWN` — a live pending code exists and was sent less than 60 seconds ago (`details.retryAfterSeconds`)
+- **503** `EMAIL_UNAVAILABLE` — transactional AgentMail is not configured (`AGENTMAIL_API_KEY` / `AGENTMAIL_INBOX_ID`); unlike alert email, this ignores `ALERT_EMAIL_ENABLED`
+- **503** `EMAIL_DELIVERY_FAILED` — AgentMail did not accept the message; the pending challenge is removed
+
+Challenge rules: the code is 6 digits, expires after 10 minutes, is stored only as an HMAC-SHA256 hash bound to the normalized email, and allows at most 5 wrong guesses. Requesting a new code before expiry replaces the pending challenge after the 60-second resend cooldown. Pending signups are stored in a TTL-indexed `pending_signups` collection; no `User` document exists yet.
+
+### `POST /auth/register/verify`
+
+Rate-limited by the auth limiter. Verifies the emailed OTP and only then creates the `User` document, sets `cp_access`, `cp_refresh` and a fresh `cp_csrf` cookie, and returns the new account.
+
+Request body (strict):
+
+| Field | Type | Rules |
+| --- | --- | --- |
+| `email` | string | normalized the same way as registration |
+| `otp` | string | trimmed, exactly 6 digits |
+
+- **201** `{ "user": PublicUser }` + auth cookies
+- **400** `OTP_INVALID` — no live pending signup, expired code, or wrong code (`details.attemptsRemaining` on a wrong guess)
+- **409** `EMAIL_IN_USE` — email was registered concurrently before verification completed
+- **422** `VALIDATION_ERROR` — malformed email/code or unknown fields
+- **429** `RATE_LIMITED`
+- **429** `OTP_TOO_MANY_ATTEMPTS` — 5 wrong guesses used; wait for the resend cooldown and request a new code
+
+A correct code consumes the pending challenge atomically, so it is single-use even under concurrent verification requests. If the 5-attempt limit is reached, the pending row is retained until expiry/cooldown so a resend cannot bypass the cooldown.
 
 ### `POST /auth/login`
 
@@ -730,21 +761,27 @@ The stored `providerThreadId` and rendered email bodies are internal and not exp
 curl -s -c jar.txt http://localhost:5000/api/v1/auth/csrf
 CSRF=$(grep cp_csrf jar.txt | awk '{print $7}')
 
-# 2. Register (or POST /auth/login)
+# 2. Start registration (AgentMail emails a 6-digit code; no user or session yet)
 curl -s -b jar.txt -c jar.txt -H 'Content-Type: application/json' \
   -H "x-csrf-token: $CSRF" \
   -d '{"name":"Demo Operator","email":"demo@example.com","password":"CloudPulse123"}' \
   http://localhost:5000/api/v1/auth/register
 
-# 3. Rotate cookies and CSRF token whenever a session is issued
+# 3. Verify the emailed code (creates the account and issues session cookies)
+curl -s -b jar.txt -c jar.txt -H 'Content-Type: application/json' \
+  -H "x-csrf-token: $CSRF" \
+  -d '{"email":"demo@example.com","otp":"123456"}' \
+  http://localhost:5000/api/v1/auth/register/verify
+
+# 4. Rotate cookies and CSRF token whenever a session is issued
 CSRF=$(grep cp_csrf jar.txt | awk '{print $7}')
 
-# 4. Create a service (SSRF policy applies — localhost/private IPs are rejected)
+# 5. Create a service (SSRF policy applies — localhost/private IPs are rejected)
 curl -s -b jar.txt -H 'Content-Type: application/json' -H "x-csrf-token: $CSRF" \
   -d '{"name":"Example","url":"https://example.com"}' \
   http://localhost:5000/api/v1/services
 
-# 5. Read the overview (use a fresh CSRF value only for unsafe methods)
+# 6. Read the overview (use a fresh CSRF value only for unsafe methods)
 curl -s -b jar.txt 'http://localhost:5000/api/v1/analytics/overview?range=24h'
 ```
 

@@ -11,6 +11,7 @@ const { authApiMock } = vi.hoisted(() => ({
     me: vi.fn(),
     login: vi.fn(),
     register: vi.fn(),
+    verifyRegistration: vi.fn(),
     logout: vi.fn(),
     updateProfile: vi.fn(),
     changePassword: vi.fn(),
@@ -158,6 +159,81 @@ describe('AuthProvider', () => {
     );
     expect(queryClient.getQueryData(['services', 'active'])).toBeUndefined();
     expect(queryFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not apply a session when registration starts, and applies it only after OTP verification', async () => {
+    authApiMock.me.mockRejectedValueOnce(
+      new ApiError(401, 'UNAUTHENTICATED', 'Authentication required'),
+    );
+    authApiMock.register.mockResolvedValueOnce({
+      verificationRequired: true,
+      email: 'alex@example.com',
+      expiresAt: '2026-12-17T10:10:00.000Z',
+      resendAvailableAt: '2026-12-17T10:01:00.000Z',
+    });
+    authApiMock.verifyRegistration.mockResolvedValueOnce(fakeUser);
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    queryClient.setQueryData(['services', 'list'], { items: ['stale-from-previous-identity'] });
+
+    function RegistrationProbe() {
+      const { user, register, verifyRegistration } = useAuth();
+      return (
+        <div>
+          <span data-testid="registration-session">
+            {user ? `${user.name} <${user.email}>` : 'signed-out'}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              void register({
+                name: 'Alex Morgan',
+                email: 'alex@example.com',
+                password: 'CloudPulse123',
+              }).catch(() => undefined);
+            }}
+          >
+            Start registration
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              void verifyRegistration({ email: 'alex@example.com', otp: '123456' }).catch(
+                () => undefined,
+              );
+            }}
+          >
+            Verify registration
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <RegistrationProbe />
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText('signed-out')).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: 'Start registration' }));
+    await waitFor(() => expect(authApiMock.register).toHaveBeenCalledTimes(1));
+    expect(screen.getByTestId('registration-session')).toHaveTextContent('signed-out');
+    expect(queryClient.getQueryData(['services', 'list'])).toEqual({
+      items: ['stale-from-previous-identity'],
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Verify registration' }));
+    expect(await screen.findByText('Alex Morgan <alex@example.com>')).toBeInTheDocument();
+    expect(authApiMock.verifyRegistration.mock.calls[0]?.[0]).toEqual({
+      email: 'alex@example.com',
+      otp: '123456',
+    });
+    expect(queryClient.getQueryData(['services', 'list'])).toBeUndefined();
   });
 
   it('cancels an in-flight active query before calling the logout endpoint', async () => {

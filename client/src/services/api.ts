@@ -9,6 +9,8 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly details?: ValidationIssue[];
+  /** Structured error metadata for errors that are not field-level validation issues. */
+  readonly meta?: Record<string, unknown>;
 
   constructor(status: number, code: string, message: string, details?: unknown) {
     super(message);
@@ -16,6 +18,10 @@ export class ApiError extends Error {
     this.status = status;
     this.code = code;
     this.details = Array.isArray(details) ? (details as ValidationIssue[]) : undefined;
+    this.meta =
+      details && typeof details === 'object' && !Array.isArray(details)
+        ? (details as Record<string, unknown>)
+        : undefined;
   }
 }
 

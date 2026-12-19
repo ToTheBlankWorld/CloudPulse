@@ -1,6 +1,17 @@
 import { expect, test, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 
-const TARGET_CONTROL_URL = 'http://127.0.0.1:5099/__control';
+const TARGET_BASE_URL = 'http://127.0.0.1:5099';
+const TARGET_CONTROL_URL = `${TARGET_BASE_URL}/__control`;
+
+async function fetchSignupOtp(request: APIRequestContext, email: string): Promise<string> {
+  const response = await request.get(
+    `${TARGET_BASE_URL}/__otp?to=${encodeURIComponent(email)}`,
+  );
+  expect(response.ok(), 'fetching the captured signup verification code').toBeTruthy();
+  const body = (await response.json()) as { otp?: string };
+  expect(body.otp, 'captured signup verification code').toMatch(/^\d{6}$/);
+  return body.otp!;
+}
 
 async function setTargetMode(request: APIRequestContext, mode: 'ok' | 'fail' | 'slow') {
   const response = await request.post(TARGET_CONTROL_URL, { data: { mode } });
@@ -28,6 +39,8 @@ test.describe('CloudPulse end-to-end', () => {
     const email = `e2e.${unique}@example.com`;
     const password = 'CloudPulse123!';
     const serviceName = 'E2E Health Target';
+    const pageErrors: string[] = [];
+    page.on('pageerror', (error) => pageErrors.push(error.message));
 
     // --- Signed-out visitor is redirected to login and bad credentials are rejected ---
     await page.goto('/');
@@ -53,9 +66,19 @@ test.describe('CloudPulse end-to-end', () => {
     await page.getByLabel('Confirm password').fill(password);
     await page.getByRole('button', { name: 'Create account', exact: true }).click();
 
+    // The account is not created until the emailed OTP is verified.
+    await expect(
+      page.getByRole('heading', { name: 'Verify your email address' }),
+    ).toBeVisible();
+    const otp = await fetchSignupOtp(request, email);
+    await page.getByLabel('Verification code').fill(otp);
+    await page.getByRole('button', { name: 'Verify and create account' }).click();
+
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+    await expect(page.getByText('Something went wrong')).toHaveCount(0);
     await expect(page.getByText('No services monitored yet')).toBeVisible();
+    expect(pageErrors, 'no uncaught browser errors after OTP verification').toEqual([]);
 
     // --- Add a monitored service pointing at the local controllable target ---
     await sidebarLink(page, 'Services').click();
@@ -206,6 +229,7 @@ test.describe('CloudPulse end-to-end', () => {
     await page.getByRole('link', { name: 'Back to workspace' }).click();
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+    expect(pageErrors).toEqual([]);
   });
 
   test('unauthenticated deep links never render protected content', async ({ page }) => {

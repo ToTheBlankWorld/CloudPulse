@@ -3,11 +3,16 @@ import { AppError } from '../../middleware/errorHandler.js';
 import { requireUser } from '../../middleware/auth.js';
 import * as authService from './auth.service.js';
 import { REFRESH_COOKIE, clearAuthCookies, setAuthCookies } from './auth.tokens.js';
-import type { LoginInput, RegisterInput } from './auth.validators.js';
+import type { LoginInput, RegisterInput, VerifyRegistrationInput } from './auth.validators.js';
 import { toPublicUser, UserModel } from './user.model.js';
 
 export async function register(req: Request, res: Response): Promise<void> {
   const result = await authService.register(req.body as RegisterInput);
+  res.status(202).json(result);
+}
+
+export async function verifyRegistration(req: Request, res: Response): Promise<void> {
+  const result = await authService.verifyRegistration(req.body as VerifyRegistrationInput);
   setAuthCookies(res, result.tokens);
   res.status(201).json({ user: result.user });
 }

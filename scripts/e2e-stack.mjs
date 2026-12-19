@@ -13,8 +13,9 @@
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -24,6 +25,7 @@ const rootDir = path.resolve(scriptDir, '..');
 const serverDir = path.join(rootDir, 'server');
 const clientDir = path.join(rootDir, 'client');
 const apiEntry = path.join(serverDir, 'dist', 'server.js');
+const apiLauncher = path.join(scriptDir, 'e2e-api-entry.mjs');
 const clientIndex = path.join(clientDir, 'dist', 'index.html');
 const viteBin = path.join(rootDir, 'node_modules', 'vite', 'bin', 'vite.js');
 
@@ -34,6 +36,9 @@ const TARGET_PORT = 5099;
 const API_URL = `http://127.0.0.1:${API_PORT}`;
 const PREVIEW_URL = `http://127.0.0.1:${PREVIEW_PORT}`;
 const TARGET_URL = `http://127.0.0.1:${TARGET_PORT}`;
+
+const otpCaptureDir = mkdtempSync(path.join(os.tmpdir(), 'cloudpulse-e2e-otp-'));
+const otpCaptureFile = path.join(otpCaptureDir, 'otp.jsonl');
 
 const verbose = Boolean(process.env.E2E_DEBUG);
 
@@ -96,6 +101,7 @@ async function shutdown(code = 0) {
   if (mongo) {
     await mongo.stop().catch(() => undefined);
   }
+  rmSync(otpCaptureDir, { recursive: true, force: true });
   process.exit(code);
 }
 
@@ -154,6 +160,32 @@ targetServer = createServer((req, res) => {
       return;
     }
     sendJson(res, 405, { error: 'Method not allowed' });
+    return;
+  }
+
+  // Local-only OTP capture for the isolated stack (never exposes codes in Production).
+  if (url.pathname === '/__otp' && req.method === 'GET') {
+    const recipient = (url.searchParams.get('to') ?? '').trim().toLowerCase();
+    let otp = null;
+    try {
+      const lines = readFileSync(otpCaptureFile, 'utf8').split(/\r?\n/).filter(Boolean);
+      for (let index = lines.length - 1; index >= 0; index -= 1) {
+        const message = JSON.parse(lines[index]);
+        if (recipient && String(message.to ?? '').toLowerCase() !== recipient) continue;
+        const match = /Verification code:\s*(\d{6})/.exec(String(message.text ?? ''));
+        if (match) {
+          otp = match[1];
+          break;
+        }
+      }
+    } catch {
+      // No captured messages yet.
+    }
+    if (!otp) {
+      sendJson(res, 404, { error: 'No verification code captured for that recipient' });
+      return;
+    }
+    sendJson(res, 200, { otp });
     return;
   }
 
@@ -223,12 +255,13 @@ async function main() {
 
   const api = trackChild(
     'api',
-    spawn(process.execPath, [apiEntry], {
+    spawn(process.execPath, [apiLauncher], {
       cwd: rootDir,
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
         NODE_ENV: 'development',
+        E2E_OTP_CAPTURE_FILE: otpCaptureFile,
         PORT: String(API_PORT),
         MONGODB_URI: mongoUri,
         JWT_ACCESS_SECRET: accessSecret,

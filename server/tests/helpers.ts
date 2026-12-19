@@ -1,5 +1,12 @@
 import request from 'supertest';
 import type { Express } from 'express';
+import {
+  resetOtpEmailSender,
+  setOtpEmailSender,
+  type EmailDeliveryResult,
+  type EmailMessage,
+  type EmailSender,
+} from '../src/modules/alerts/email.sender.js';
 
 type HttpMethod = 'get' | 'post' | 'patch' | 'delete';
 
@@ -82,17 +89,76 @@ export function uniqueUser(overrides: TestUserInput = {}): Required<TestUserInpu
   };
 }
 
+export interface CapturedOtpSender extends EmailSender {
+  sent: EmailMessage[];
+}
+
+let otpMessageCounter = 0;
+
+export function createCapturedOtpSender(
+  outcome: (message: EmailMessage) => Promise<EmailDeliveryResult> | EmailDeliveryResult = () => {
+    otpMessageCounter += 1;
+    return {
+      status: 'accepted',
+      provider: 'agentmail',
+      detail: 'Accepted by AgentMail for delivery. Inbox delivery is not yet confirmed.',
+      errorCode: null,
+      messageId: `msg_test_otp_${otpMessageCounter}`,
+      threadId: null,
+      attempts: 1,
+    };
+  },
+): CapturedOtpSender {
+  const sent: EmailMessage[] = [];
+  return {
+    provider: 'agentmail',
+    configured: true,
+    skipReason: null,
+    sent,
+    async send(message) {
+      sent.push(message);
+      return outcome(message);
+    },
+  };
+}
+
+export function extractSignupOtp(message: EmailMessage | undefined): string {
+  const match = message?.text.match(/Verification code:\s*(\d{6})/);
+  if (!match?.[1]) {
+    throw new Error('No signup verification code found in the captured email');
+  }
+  return match[1];
+}
+
 export async function createAuthenticatedSession(
   app: Express,
   overrides: TestUserInput = {},
 ): Promise<{ session: TestSession; user: Required<TestUserInput>; userId: string }> {
   const user = uniqueUser(overrides);
   const session = await new TestSession(app).init();
-  const response = await session.post('/api/v1/auth/register', user);
-  if (response.status !== 201) {
-    throw new Error(`Failed to register test user: ${response.status} ${JSON.stringify(response.body)}`);
+  const otpSender = createCapturedOtpSender();
+  setOtpEmailSender(otpSender);
+  try {
+    const start = await session.post('/api/v1/auth/register', user);
+    if (start.status !== 202) {
+      throw new Error(
+        `Failed to start test registration: ${start.status} ${JSON.stringify(start.body)}`,
+      );
+    }
+    const otp = extractSignupOtp(otpSender.sent.at(-1));
+    const verified = await session.post('/api/v1/auth/register/verify', {
+      email: start.body.email,
+      otp,
+    });
+    if (verified.status !== 201) {
+      throw new Error(
+        `Failed to verify test registration: ${verified.status} ${JSON.stringify(verified.body)}`,
+      );
+    }
+    return { session, user, userId: verified.body.user.id as string };
+  } finally {
+    resetOtpEmailSender();
   }
-  return { session, user, userId: response.body.user.id as string };
 }
 
 export function getSetCookie(response: request.Response, name: string): string | undefined {

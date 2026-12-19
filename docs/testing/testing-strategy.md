@@ -1,17 +1,17 @@
 # CloudPulse — Testing Strategy & Evidence
 
-> Last verified: 2026-12-18 (Stage 14B Vercel-only serverless preparation). Every number in this document comes from a real run in this workspace.
+> Last verified: 2026-12-19 (email-OTP account registration update). Every number in this document comes from a real run in this workspace.
 
 ## 1. Test pyramid
 
 | Layer | Tooling | Scope | Files / tests |
 | --- | --- | --- | --- |
-| Server unit | Vitest | SSRF URL/IP policy, HTTP checker against a real local server, incident model races, rate limiters, AgentMail sender/transport boundary, log redaction | 6 files |
-| Server integration | Vitest + Supertest + `mongodb-memory-server` | Real Express app + real Mongoose models on an ephemeral MongoDB: health, auth, users, services, monitoring, incidents, analytics, alerts/outbox, security, Vercel serverless handlers/schedules/leases/idempotency | 10 files |
-| Client component / unit | Vitest + React Testing Library + jsdom + user-event | Pages (Login, Register, Overview, Services, ServiceDetail, History, Incidents, Analytics, Alert settings, User settings), route guards, error boundary, 404, `apiRequest`/CSRF/refresh client, `AuthProvider`, primitives | 16 files / 77 tests |
-| End-to-end | Playwright (Chromium) | Built SPA + built API + in-memory MongoDB + controllable target endpoint: full user journey and unauthenticated deep-link protection | 1 spec / 2 tests |
+| Server unit | Vitest | SSRF URL/IP policy, HTTP checker against a real local server, incident model races, rate limiters, AgentMail sender/transport boundary (alert + transactional OTP sender), log redaction | 7 files |
+| Server integration | Vitest + Supertest + `mongodb-memory-server` | Real Express app + real Mongoose models on an ephemeral MongoDB: health, auth (including two-step email-OTP registration), users, services, monitoring, incidents, analytics, alerts/outbox, security, Vercel serverless handlers/schedules/leases/idempotency | 10 files |
+| Client component / unit | Vitest + React Testing Library + jsdom + user-event | Pages (Login, two-step Register, Overview, Services, ServiceDetail, History, Incidents, Analytics, Alert settings, User settings), route guards, error boundary, 404, `apiRequest`/CSRF/refresh client, `AuthProvider`, primitives | 16 files / 85 tests |
+| End-to-end | Playwright (Chromium) | Built SPA + built API + in-memory MongoDB + controllable target endpoint: full user journey (including OTP signup with a local-only captured code) and unauthenticated deep-link protection | 1 spec / 2 tests |
 
-**Totals (after Stage 14B, 2026-12-18):** **212 server tests across 16 files** (6 unit + 10 integration; includes 21 new tests in `server/tests/integration/serverless.test.ts`), **77 client tests across 16 files**, **2 Playwright E2E tests**, plus **26/26 non-linking Vercel entry-point compatibility checks** via `npm run verify:vercel-local`. The Stage 13 AgentMail baseline was 191 server tests across 15 files and 77 client tests across 16 files; Stage 14B added the 21 serverless tests and the harness.
+**Totals (after email-OTP registration update, 2026-12-19):** **224 server tests across 17 files** (7 unit + 10 integration), **85 client tests across 16 files**, **2 Playwright E2E tests**, plus **29/29 non-linking Vercel entry-point compatibility checks** via `npm run verify:vercel-local`. The Stage 14B baseline was 212 server tests across 16 files and 77 client tests across 16 files.
 
 ## 2. Commands
 
@@ -21,8 +21,8 @@ Run from the repository root (`E:\Projects\CloudPulse`). On this Windows machine
 | --- | --- |
 | `npm run typecheck` | `tsc --noEmit` for server and client |
 | `npm run lint` | ESLint 10 flat config over server, client, scripts, e2e and config files |
-| `npm run test:server` | Vitest server suite (16 files, 212 tests) |
-| `npm run test:client` | Vitest client suite (16 files, 77 tests) |
+| `npm run test:server` | Vitest server suite (17 files, 224 tests) |
+| `npm run test:client` | Vitest client suite (16 files, 85 tests) |
 | `npm run build` | Builds `server/dist` and the client production bundle (`client/dist`) |
 | `npm run test:e2e` | Runs `npm run build`, then Playwright; Playwright boots `scripts/e2e-stack.mjs` automatically |
 | `npm run verify:vercel-local` | Builds `server/dist`, then runs `scripts/verify-vercel-local.mjs`: non-linking compatibility harness importing the real `api/*.mjs` entry points against ephemeral MongoDB (never reads `.env`, no Vercel CLI/project link/deploy) |
@@ -45,7 +45,7 @@ Coverage by file:
 
 | File | Focus |
 | --- | --- |
-| `integration/auth.test.ts` | Register/login, cookie flags, refresh rotation + replay rejection (registration and login paths), active-session cap, logout revocation, password change invalidates sessions, rate-limit config |
+| `integration/auth.test.ts` | Two-step email-OTP registration (pending challenge only, hashed OTP, normalized email, no user/session before verify, wrong-code attempts, attempt cap/lockout, resend cooldown, expiry, single-use and concurrent consume, 503 when AgentMail is unconfigured or delivery fails, strict validation), login, cookie flags, refresh rotation + replay rejection, active-session cap, logout revocation, password change invalidates sessions, rate-limit config |
 | `integration/users.test.ts` | Profile updates, duplicate email, alert preferences, password change, auth requirements |
 | `integration/services.test.ts` | Owner-scoped CRUD, SSRF URL policy error paths, strict validation/mass assignment, search escaping, filters/sort/pagination |
 | `integration/monitoring.test.ts` | Manual checks, snapshot updates, timeouts, incident open/update/resolve lifecycle, concurrent dedupe, paused 409, history filters/pagination, cascade delete, scheduler claim/skip/overlap |
@@ -59,7 +59,7 @@ Coverage by file:
 | `unit/ssrf.test.ts` | URL normalization/policy and literal/obfuscated IPv4/IPv6 ranges |
 | `unit/incident.test.ts` | Concurrent dedupe (partial unique index), resolution, reopening |
 | `unit/rateLimit.test.ts` | 429 envelope and standard headers from a real limiter instance |
-| `unit/emailSender.test.ts` | Skip states (disabled, missing/malformed key, missing inbox), mocked AgentMail success (fixed URL, Bearer header, no key in body/logs), invalid recipient 400, unauthorized 401, forbidden/404/409/invalid response, transient 429 retry/backoff, send-limit 429 no retry, 503 outage retries then recovery, exhausted retries outage, timeout/network retries, no retries for auth/validation, idempotency header, safe structured errors |
+| `unit/emailSender.test.ts` | Skip states (disabled, missing/malformed key, missing inbox), mocked AgentMail success (fixed URL, Bearer header, no key in body/logs), invalid recipient 400, unauthorized 401, forbidden/404/409/invalid response, transient 429 retry/backoff, send-limit 429 no retry, 503 outage retries then recovery, exhausted retries outage, timeout/network retries, no retries for auth/validation, idempotency header, safe structured errors; transactional signup OTP sender independent of `ALERT_EMAIL_ENABLED` and test override reset |
 | `unit/logger.test.ts` | Pino redaction contract: cookies, Authorization, `x-csrf-token`, passwords, tokens are censored in real log output |
 
 ## 4. Client tests
@@ -70,9 +70,9 @@ Coverage by file:
 Highlighted files:
 
 - `src/services/api.test.ts` — CSRF bootstrap from missing cookie, cookie reuse, CSRF header on mutations, `204` handling, structured `ApiError` parsing and non-JSON fallback, 401 → single-flight refresh → retry, `skipRefresh`, CSRF bootstrap failure.
-- `src/features/auth/auth-context.test.tsx` — session observer updates on login/logout, other cached queries pruned, local session cleared even when the logout request fails (regression for the E2E logout bug).
+- `src/features/auth/auth-context.test.tsx` — session observer updates on login/logout, other cached queries pruned, local session cleared even when the logout request fails (regression for the E2E logout bug), and registration start does not apply a session while OTP verification does.
 - `src/app/route-guards.test.tsx` — loader state, signed-out redirect, signed-in home redirect, returning to the originally requested route after login, and `resolvePostAuthPath` safety (rejects `//host`, absolute URLs, backslash paths, `/login`, `/register`, non-string input).
-- `src/features/auth/RegisterPage.test.tsx`, `src/features/settings/UserSettingsPage.test.tsx`, `src/features/history/MonitoringHistoryPage.test.tsx` — form validation, server field-error mapping (`EMAIL_IN_USE`, `INVALID_PASSWORD`), dirty-state save/reset, URL-synced filters, empty/error/retry states and pagination.
+- `src/features/auth/RegisterPage.test.tsx` — form validation, details → verify step, OTP submission and navigation only after verification, malformed/`OTP_INVALID` errors, resend cooldown + resend + back-to-edit, expired-code state, disallowed resend before cooldown, server field-error mapping (`EMAIL_IN_USE`), and connection errors on both steps; `src/features/settings/UserSettingsPage.test.tsx`, `src/features/history/MonitoringHistoryPage.test.tsx` — dirty-state save/reset, URL-synced filters, empty/error/retry states and pagination.
 - `src/features/errors/errors.test.tsx` — `ErrorBoundary` fallback and standalone/in-shell `NotFoundPage`.
 - Page suites: `OverviewPage` (3), `ServicesPage` (5), `ServiceDetailPage` (5), `IncidentsPage` (6), `AnalyticsPage` (4), `AlertSettingsPage` (13 — including AgentMail readiness, accepted/failed/skipped test outcomes and distinct queued/accepted/delivered badges), `LoginPage` (4), plus `lib/utils` (2) and `components/ui/button` (2).
 
@@ -93,7 +93,8 @@ Vite preview (client/dist, 127.0.0.1:4173) ──proxy──► CloudPulse API (
 Isolation and honesty guarantees:
 
 - **No Atlas**: the API receives the in-memory MongoDB URI; the root `.env` database is never touched.
-- **No real AgentMail**: `AGENTMAIL_API_KEY` is blank and `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to` with `ALERT_EMAIL_ENABLED=true`, so the real sender path returns `skipped`; the E2E asserts the UI shows `Not configured`, the `Test alert recorded as skipped` toast and a `Skipped` log row whose detail mentions `AGENTMAIL_API_KEY is missing`.
+- **No real AgentMail**: `AGENTMAIL_API_KEY` is blank and `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to` with `ALERT_EMAIL_ENABLED=true`, so the alert sender returns `skipped`; the E2E asserts the UI shows `Not configured`, the `Test alert recorded as skipped` toast and a `Skipped` log row whose detail mentions `AGENTMAIL_API_KEY is missing`.
+- **Signup OTP capture is local-only**: `scripts/e2e-stack.mjs` launches the built API through `scripts/e2e-api-entry.mjs`, which replaces only the transactional OTP sender with an append-only capture sink in a temporary file and exposes the latest captured code for a recipient at `GET http://127.0.0.1:5099/__otp?to=<email>` on the loopback target. The application, built `server/dist/server.js`, and Production have no OTP bypass; tests fetch the code the same way a real user reads their inbox.
 - **No real secrets**: JWT secrets are generated with `randomBytes(48)` for the spawned process and never printed or persisted; cookies use `COOKIE_SECURE=false` over loopback HTTP.
 - **Test-only server settings**: `NODE_ENV=development`, `MONITOR_ENABLED=true`, `MONITOR_TICK_MS=1000`, `MONITOR_ALLOW_PRIVATE_TARGETS=true`, `RATE_LIMIT_ENABLED=true`, generous auth/API limits so the journey is not throttled.
 - **Controllable target** on `127.0.0.1:5099`: `GET /health` returns `200` in `ok` mode, `503` in `fail` mode (and a delayed `200` in `slow` mode); `POST /__control` with `{ "mode": "ok" | "fail" | "slow" }` switches modes. Only bound to loopback.
@@ -103,7 +104,7 @@ Isolation and honesty guarantees:
 What the journey spec (`e2e/cloudpulse.spec.ts`) verifies against the real compiled app:
 
 1. Signed-out `/` redirects to `/login`; invalid credentials show a safe error and stay on `/login`.
-2. Register a unique user → lands on the empty Overview (`No services monitored yet`).
+2. Register a unique user → pending verification step (no account yet) → fetch the locally captured 6-digit OTP → verify → lands on the empty Overview (`No services monitored yet`) with no ErrorBoundary fallback and no uncaught browser errors.
 3. Add a service (`http://127.0.0.1:5099/health`) through the dialog → open it from the Services table link.
 4. `Check now` against the healthy target → `Operational` badge, success toast, no active incident.
 5. Switch target to `fail`, `Check now` → `Down` badge, error toast, active-incident banner.
@@ -151,11 +152,11 @@ Output was checked to contain no database URI, connection string or `mongodb://`
 
 ### `npm run screenshots` (`scripts/capture-screenshots.mjs`)
 
-Verified on 2026-12-18 with a real run against the built app:
+Verified on 2026-12-19 with a real run against the built app:
 
 - The script starts `scripts/e2e-stack.mjs` (ephemeral in-memory MongoDB, built API on 127.0.0.1:5055, Vite preview on 127.0.0.1:4173, controllable target on 127.0.0.1:5099) and its own local demo target on 127.0.0.1:5098 with `/api/checkout` (slow 420 ms), `/api/notifications` (HTTP 503) and `/api/reports` (starts failing, then healthy so its incident auto-resolves).
-- It registers a throwaway account through the real UI, creates 5 services through the API (two public: `example.com`, `wikipedia.org`; three local demo endpoints), triggers 17 manual checks (within the 20/min limiter budget), switches `/api/reports` from failing to healthy, verifies the resulting state (5 services, 20 checks including scheduler runs, 2 incidents: 1 active + 1 auto-resolved) and sends a real test alert.
-- Output: 12 PNG screenshots in `screenshots/` (login dark/light, overview dark/light, services, service detail degraded, service detail with active incident, history, incidents, analytics, alert settings with the skipped delivery log, user settings light). All 12 were visually inspected.
+- The script boots the isolated stack with local-only OTP capture, registers a throwaway account through the real UI (capturing the OTP verification step and then entering the captured 6-digit code), creates 5 services through the API (two public: `example.com`, `wikipedia.org`; three local demo endpoints), triggers 17 manual checks (within the 20/min limiter budget), switches `/api/reports` from failing to healthy, verifies the resulting state (5 services, 21 checks including scheduler runs, 2 incidents: 1 active + 1 auto-resolved) and sends a real test alert.
+- Output: 13 PNG screenshots in `screenshots/` (login dark/light, OTP verification dark, overview dark/light, services, service detail degraded, service detail with active incident, history, incidents, analytics, alert settings with the skipped delivery log, user settings light). All 13 were visually inspected.
 - The alert screenshot shows `Not configured` / `Provider: none`, the `Test alert recorded as skipped` toast and four `Skipped` rows in the delivery log — the honest unconfigured state, not a faked `sent`.
 - Requirements: Playwright Chromium installed, ports 4173/5055/5098/5099 free, outbound HTTPS to `example.com` and `wikipedia.org` (if a public endpoint is unreachable the script fails with a clear message and suggests retrying or adjusting the script). Set `SCREENSHOTS_DEBUG=1` to stream stack logs.
 
@@ -163,30 +164,33 @@ Verified on 2026-12-18 with a real run against the built app:
 
 `docs/api/api-reference.md` was written by reading the actual routes, validators, controllers, models and services in `server/src`; `README.md` links to the checks above and labels the demo stack, seed status and unverified deployment honestly.
 
-## 8. Latest verified run (2026-12-18, Stage 14B Vercel-only serverless preparation)
+## 8. Latest verified run (2026-12-19, email-OTP account registration)
 
 | Check | Result |
 | --- | --- |
 | `npm run typecheck` | ✅ server + client |
 | `npm run lint` | ✅ 0 problems |
-| `npm run test:server` | ✅ 16 files, **212 tests** |
-| `npm run test:client` | ✅ 16 files, 77 tests |
+| `npm run test:server` | ✅ 17 files, **224 tests** |
+| `npm run test:client` | ✅ 16 files, **85 tests** |
 | `npm run build` | ✅ server `tsc` + client Vite build |
-| `npm run test:e2e` | ✅ 2 tests passed (Chromium, isolated stack) |
-| `npm run verify:vercel-local` | ✅ **26/26** checks against actual `api/index.mjs` / `api/monitor.mjs` / `api/alert-outbox.mjs` + ephemeral MongoDB |
+| `npm run test:e2e` | ✅ 2 tests passed (Chromium, isolated stack, OTP captured locally) |
+| `npm run verify:vercel-local` | ✅ **29/29** checks against actual `api/index.mjs` / `api/monitor.mjs` / `api/alert-outbox.mjs` + ephemeral MongoDB |
 | `npm audit` | ✅ 0 vulnerabilities (root `@vercel/oidc` override `3.5.0`) |
-| `npm run screenshots` | ✅ 12 PNGs captured from the running app (Stage 11; demo stack has no AgentMail key so alerts show `Skipped`) |
-| `npm run seed` verification harness | ✅ 3 runs against ephemeral in-memory MongoDB (Stage 11) |
-| Genuine AgentMail send + inbox receipt | ✅ Verified locally in Stage 14A (16 inbox messages via official API against isolated `cloudpulse_local_test`); not yet exercised from a deployed Vercel project |
+| `npm run screenshots` | ✅ 13 PNGs captured from the running app (includes the new OTP verification step; demo stack has no AgentMail key so alerts show `Skipped`; OTP uses the local-only capture) |
+| `npm run seed` verification harness | ✅ 3 runs against ephemeral in-memory MongoDB (Stage 11; local seeding creates demo users directly without signup OTP) |
+| Genuine AgentMail send + inbox receipt | ✅ Verified locally in Stage 14A (16 inbox messages via official API against isolated `cloudpulse_local_test`); alert/OTP flow from a deployed Vercel project is not yet re-verified after this change |
 
-### Vercel entry-point compatibility coverage (`scripts/verify-vercel-local.mjs`, 26/26)
+### Vercel entry-point compatibility coverage (`scripts/verify-vercel-local.mjs`, 29/29)
 
-- Imports the real root `api/index.mjs`, `api/monitor.mjs`, `api/alert-outbox.mjs` handlers from built `server/dist` in a temp cwd with all env explicitly set (no `.env` read, no Vercel CLI, no project linking, no deploy), and simulates the `/api/(.*)` → `/api/index?__path=$1` rewrite.
-- Verified: rewritten `GET /api/health` 200 + connected DB + Hobby schedule metadata; traversal rejection; CORS disallowed origin / allowed preflight with credentials; protected route 401; CSRF bootstrap cookie + security headers; nested rewritten registration 201; HttpOnly/Secure cookie scoping; mutation without CSRF 403 `CSRF_INVALID`; service creation + nested list query-string preservation; monitor schedule non-CloudEvent 400 / valid invocation 200 + real scheduled probe; duplicate `executionId` acknowledged without re-running; concurrent monitoring invocations claim a due service exactly once; outbox queued → honest `skipped` / `deliveredAt: null`; duplicate outbox `executionId` does not process newly queued alerts; rate-limit 429; JSON 404 envelope.
+- Imports the real root `api/index.mjs`, `api/monitor.mjs`, `api/alert-outbox.mjs` handlers from built `server/dist` in a temp cwd with all env explicitly set (no `.env` read, no Vercel CLI, no project linking, no deploy), and simulates the `/api/(.*)` → `/api/index?__path=$1` rewrite. The harness swaps only the OTP sender in-process with a local capture sink so no real email is sent.
+- Verified: rewritten `GET /api/health` 200 + connected DB + Hobby schedule metadata; traversal rejection; CORS disallowed origin / allowed preflight with credentials; protected route 401; CSRF bootstrap cookie + security headers; nested rewritten registration **start** returns `202` without auth cookies and captures an OTP, then `/auth/register/verify` returns `201`; HttpOnly/Secure cookie scoping; mutation without CSRF 403 `CSRF_INVALID`; service creation + nested list query-string preservation; monitor schedule non-CloudEvent 400 / valid invocation 200 + real scheduled probe; duplicate `executionId` acknowledged without re-running; concurrent monitoring invocations claim a due service exactly once; outbox queued → honest `skipped` / `deliveredAt: null`; duplicate outbox `executionId` does not process newly queued alerts; rate-limit 429 (register start + verify consume 2 of 3 auth requests); JSON 404 envelope.
 - `vercel dev --local` itself could not run on this Windows host (CLI cache symlink `EPERM` / missing `SeCreateSymbolicLinkPrivilege`); documented in the deployment guide and local validation report. No project was linked and `.vercel` metadata was removed.
 
 ### AgentMail test coverage summary (mocked/no real key in automated suites)
 
+- Server coverage includes the two-step signup OTP contract: `POST /auth/register` returns `202` (no user, no session, no auth cookies), wrong/expired/replayed OTPs fail, the attempt cap and resend cooldown hold, and only `POST /auth/register/verify` creates the user and issues cookies.
+- Client coverage includes the two-step `RegisterPage` (OTP input, expiry/resend countdown, resend/back to edit, error mapping) and `AuthProvider` applying a session only after verification.
+- E2E coverage starts the real SPA, submits details, reads the locally captured OTP, verifies, and asserts the Overview renders without an ErrorBoundary fallback or uncaught page errors.
 - Provider success: mocked AgentMail 200 accepted with `message_id`/`thread_id`; verifies fixed endpoint, `Authorization` header only, no key in payload/logs, `accepted` status, `deliveredAt` null.
 - Failure classification: missing/malformed key and disabled alerts produce `skipped`; invalid recipient 400, unauthorized 401, forbidden/404/409/422, invalid response, transient 429 retry with backoff, hard 429 send-limit/quota no retry, 5xx outage with bounded retry then acceptance, exhausted outage `failed`, timeout/abort retries, network failure retries; auth/validation failures never retried; safe structured error codes with no raw provider body or key.
 - Reliability/outbox: incident down/recovery enqueues without waiting for provider; worker moves `queued` → `accepted`; startup resume; active lease skipped; expired lease reclaimed; deterministic `Idempotency-Key` `cloudpulse-alert-<alertId>`; duplicate dedupeKey prevented; failure isolation; test alert returns real accepted/failed/skipped; `delivered` never fabricated.

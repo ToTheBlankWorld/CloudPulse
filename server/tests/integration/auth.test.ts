@@ -1,11 +1,40 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../../src/app.js';
 import { MAX_ACTIVE_SESSIONS, UserModel } from '../../src/modules/auth/user.model.js';
-import { TestSession, createAuthenticatedSession, getSetCookie, uniqueUser } from '../helpers.js';
+import {
+  PENDING_SIGNUP_MAX_ATTEMPTS,
+  PendingSignupModel,
+} from '../../src/modules/auth/pending-signup.model.js';
+import {
+  resetEmailSender,
+  setOtpEmailSender,
+  type EmailDeliveryResult,
+  type EmailMessage,
+} from '../../src/modules/alerts/email.sender.js';
+import {
+  TestSession,
+  createAuthenticatedSession,
+  createCapturedOtpSender,
+  extractSignupOtp,
+  getSetCookie,
+  uniqueUser,
+} from '../helpers.js';
 import { REFRESH_COOKIE } from '../../src/modules/auth/auth.tokens.js';
 
 const app = createApp();
+
+function useOtpCapture(
+  outcome?: (message: EmailMessage) => Promise<EmailDeliveryResult> | EmailDeliveryResult,
+) {
+  const sender = createCapturedOtpSender(outcome);
+  setOtpEmailSender(sender);
+  return sender;
+}
+
+afterEach(() => {
+  resetEmailSender();
+});
 
 describe('authentication', () => {
   it('bootstraps a readable CSRF cookie and returns the token', async () => {
@@ -44,11 +73,51 @@ describe('authentication', () => {
     expect(response.body.error.code).toBe('ORIGIN_NOT_ALLOWED');
   });
 
-  it('registers a user, issues secure cookies, and never returns the password hash', async () => {
+  it('emails a verification code, withholds the account and session until verification, then registers the user', async () => {
+    const sender = useOtpCapture();
     const user = uniqueUser();
     const session = await new TestSession(app).init();
-    const response = await session.post('/api/v1/auth/register', user);
+    const mixedCaseEmail = `  ${user.email.toUpperCase()}  `;
+    const start = await session.post('/api/v1/auth/register', { ...user, email: mixedCaseEmail });
 
+    expect(start.status).toBe(202);
+    expect(start.body).toMatchObject({ verificationRequired: true, email: user.email });
+    expect(Date.parse(start.body.expiresAt)).toBeGreaterThan(Date.now());
+    expect(Date.parse(start.body.resendAvailableAt)).toBeGreaterThan(Date.now());
+    expect(getSetCookie(start, 'cp_access')).toBeUndefined();
+    expect(getSetCookie(start, REFRESH_COOKIE)).toBeUndefined();
+    expect(await UserModel.exists({ email: user.email })).toBeNull();
+    expect(await PendingSignupModel.countDocuments({ email: user.email })).toBe(1);
+    expect((await session.get('/api/v1/auth/me')).status).toBe(401);
+
+    expect(sender.sent).toHaveLength(1);
+    const message = sender.sent[0]!;
+    expect(message.to).toBe(user.email);
+    expect(message.subject).toContain('verification code');
+    const otp = extractSignupOtp(message);
+    expect(message.text).toContain(`Verification code: ${otp}`);
+    expect(message.html).toContain(otp);
+    expect(message.idempotencyKey).toMatch(/^cloudpulse-signup-otp-/);
+
+    const pending = await PendingSignupModel.findOne({ email: user.email }).lean();
+    expect(pending?.otpHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(pending?.otpHash).not.toContain(otp);
+    expect(pending?.passwordHash).not.toBe(user.password);
+
+    const wrongOtp = otp === '000000' ? '111111' : '000000';
+    const wrong = await session.post('/api/v1/auth/register/verify', {
+      email: user.email,
+      otp: wrongOtp,
+    });
+    expect(wrong.status).toBe(400);
+    expect(wrong.body.error.code).toBe('OTP_INVALID');
+    expect(wrong.body.error.details).toEqual({ attemptsRemaining: 4 });
+    expect(await UserModel.exists({ email: user.email })).toBeNull();
+
+    const response = await session.post('/api/v1/auth/register/verify', {
+      email: mixedCaseEmail,
+      otp,
+    });
     expect(response.status).toBe(201);
     expect(response.body.user).toMatchObject({ name: user.name, email: user.email, role: 'user' });
     expect(response.body.user.passwordHash).toBeUndefined();
@@ -62,6 +131,209 @@ describe('authentication', () => {
     expect(refreshCookie).toMatch(/HttpOnly/i);
     expect(refreshCookie).toMatch(/SameSite=Strict/i);
     expect(refreshCookie).toMatch(/Path=\/api\/v1\/auth/);
+
+    expect(await PendingSignupModel.countDocuments({ email: user.email })).toBe(0);
+    const me = await session.get('/api/v1/auth/me');
+    expect(me.status).toBe(200);
+    expect(me.body.user.email).toBe(user.email);
+  });
+
+  it('rejects registration when AgentMail is not configured', async () => {
+    const session = await new TestSession(app).init();
+    const user = uniqueUser();
+    const response = await session.post('/api/v1/auth/register', user);
+
+    expect(response.status).toBe(503);
+    expect(response.body.error.code).toBe('EMAIL_UNAVAILABLE');
+    expect(getSetCookie(response, 'cp_access')).toBeUndefined();
+    expect(await UserModel.exists({ email: user.email })).toBeNull();
+    expect(await PendingSignupModel.countDocuments({})).toBe(0);
+  });
+
+  it('discards the pending signup when the verification email cannot be delivered', async () => {
+    const user = uniqueUser();
+    const session = await new TestSession(app).init();
+
+    useOtpCapture(() => ({
+      status: 'failed',
+      provider: 'agentmail',
+      detail: 'AgentMail is temporarily unavailable.',
+      errorCode: 'PROVIDER_UNAVAILABLE',
+      attempts: 3,
+    }));
+    const failed = await session.post('/api/v1/auth/register', user);
+    expect(failed.status).toBe(503);
+    expect(failed.body.error.code).toBe('EMAIL_DELIVERY_FAILED');
+    expect(await PendingSignupModel.countDocuments({ email: user.email })).toBe(0);
+
+    useOtpCapture(() => {
+      throw new Error('unexpected transport failure with secret');
+    });
+    const thrown = await session.post('/api/v1/auth/register', user);
+    expect(thrown.status).toBe(503);
+    expect(thrown.body.error.code).toBe('EMAIL_DELIVERY_FAILED');
+    expect(JSON.stringify(thrown.body)).not.toContain('secret');
+    expect(await PendingSignupModel.countDocuments({ email: user.email })).toBe(0);
+    expect(await UserModel.exists({ email: user.email })).toBeNull();
+  });
+
+  it('enforces a resend cooldown and issues a fresh code after it elapses', async () => {
+    const sender = useOtpCapture();
+    const user = uniqueUser();
+    const session = await new TestSession(app).init();
+
+    const first = await session.post('/api/v1/auth/register', user);
+    expect(first.status).toBe(202);
+
+    const cooldown = await session.post('/api/v1/auth/register', user);
+    expect(cooldown.status).toBe(429);
+    expect(cooldown.body.error.code).toBe('OTP_COOLDOWN');
+    expect(cooldown.body.error.details.retryAfterSeconds).toBeGreaterThan(0);
+    expect(cooldown.body.error.details.retryAfterSeconds).toBeLessThanOrEqual(60);
+    expect(sender.sent).toHaveLength(1);
+
+    // A wrong attempt, then the cooldown elapses: resending replaces the code and resets attempts.
+    const firstOtp = extractSignupOtp(sender.sent[0]);
+    const wrongOtp = firstOtp === '000000' ? '111111' : '000000';
+    expect(
+      (
+        await session.post('/api/v1/auth/register/verify', {
+          email: user.email,
+          otp: wrongOtp,
+        })
+      ).status,
+    ).toBe(400);
+    await PendingSignupModel.updateOne(
+      { email: user.email },
+      { $set: { lastSentAt: new Date(Date.now() - 61_000) } },
+    );
+
+    const second = await session.post('/api/v1/auth/register', user);
+    expect(second.status).toBe(202);
+    expect(sender.sent).toHaveLength(2);
+    const refreshedPending = await PendingSignupModel.findOne({ email: user.email }).lean();
+    expect(refreshedPending?.attempts).toBe(0);
+
+    const secondOtp = extractSignupOtp(sender.sent[1]);
+    const verified = await session.post('/api/v1/auth/register/verify', {
+      email: user.email,
+      otp: secondOtp,
+    });
+    expect(verified.status).toBe(201);
+  });
+
+  it('rejects an expired verification code and removes the pending signup', async () => {
+    const sender = useOtpCapture();
+    const user = uniqueUser();
+    const session = await new TestSession(app).init();
+
+    expect((await session.post('/api/v1/auth/register', user)).status).toBe(202);
+    const otp = extractSignupOtp(sender.sent[0]);
+    await PendingSignupModel.updateOne(
+      { email: user.email },
+      { $set: { expiresAt: new Date(Date.now() - 1_000) } },
+    );
+
+    const expired = await session.post('/api/v1/auth/register/verify', { email: user.email, otp });
+    expect(expired.status).toBe(400);
+    expect(expired.body.error.code).toBe('OTP_INVALID');
+    expect(await PendingSignupModel.countDocuments({ email: user.email })).toBe(0);
+    expect(await UserModel.exists({ email: user.email })).toBeNull();
+  });
+
+  it('locks verification after too many wrong attempts without allowing a cooldown bypass', async () => {
+    const sender = useOtpCapture();
+    const user = uniqueUser();
+    const session = await new TestSession(app).init();
+    expect((await session.post('/api/v1/auth/register', user)).status).toBe(202);
+    const otp = extractSignupOtp(sender.sent[0]);
+    const wrongOtp = otp === '000000' ? '111111' : '000000';
+
+    for (let attempt = 0; attempt < PENDING_SIGNUP_MAX_ATTEMPTS - 1; attempt += 1) {
+      const response = await session.post('/api/v1/auth/register/verify', {
+        email: user.email,
+        otp: wrongOtp,
+      });
+      expect(response.status).toBe(400);
+      expect(response.body.error.code).toBe('OTP_INVALID');
+      expect(response.body.error.details).toEqual({
+        attemptsRemaining: PENDING_SIGNUP_MAX_ATTEMPTS - 1 - attempt,
+      });
+    }
+
+    const locked = await session.post('/api/v1/auth/register/verify', {
+      email: user.email,
+      otp: wrongOtp,
+    });
+    expect(locked.status).toBe(429);
+    expect(locked.body.error.code).toBe('OTP_TOO_MANY_ATTEMPTS');
+
+    // Even the correct code is rejected once the attempt cap is reached.
+    const stillLocked = await session.post('/api/v1/auth/register/verify', {
+      email: user.email,
+      otp,
+    });
+    expect(stillLocked.status).toBe(429);
+    expect(stillLocked.body.error.code).toBe('OTP_TOO_MANY_ATTEMPTS');
+    expect(await UserModel.exists({ email: user.email })).toBeNull();
+
+    // The pending row is retained through the cooldown so resending cannot bypass it.
+    const immediateResend = await session.post('/api/v1/auth/register', user);
+    expect(immediateResend.status).toBe(429);
+    expect(immediateResend.body.error.code).toBe('OTP_COOLDOWN');
+
+    await PendingSignupModel.updateOne(
+      { email: user.email },
+      { $set: { lastSentAt: new Date(Date.now() - 61_000) } },
+    );
+    const resent = await session.post('/api/v1/auth/register', user);
+    expect(resent.status).toBe(202);
+    expect(sender.sent).toHaveLength(2);
+    const verified = await session.post('/api/v1/auth/register/verify', {
+      email: user.email,
+      otp: extractSignupOtp(sender.sent[1]),
+    });
+    expect(verified.status).toBe(201);
+  });
+
+  it('consumes a verification code only once, even under concurrent requests', async () => {
+    const sender = useOtpCapture();
+    const user = uniqueUser();
+    const firstSession = await new TestSession(app).init();
+    const secondSession = await new TestSession(app).init();
+
+    expect((await firstSession.post('/api/v1/auth/register', user)).status).toBe(202);
+    const otp = extractSignupOtp(sender.sent[0]);
+
+    const [first, second] = await Promise.all([
+      firstSession.post('/api/v1/auth/register/verify', { email: user.email, otp }),
+      secondSession.post('/api/v1/auth/register/verify', { email: user.email, otp }),
+    ]);
+    expect([first.status, second.status].sort()).toEqual([201, 400]);
+    expect(await UserModel.countDocuments({ email: user.email })).toBe(1);
+    expect(await PendingSignupModel.countDocuments({ email: user.email })).toBe(0);
+  });
+
+  it('strictly validates the verification payload', async () => {
+    const session = await new TestSession(app).init();
+
+    const shortCode = await session.post('/api/v1/auth/register/verify', {
+      email: 'person@example.com',
+      otp: '123',
+    });
+    expect(shortCode.status).toBe(422);
+    expect(shortCode.body.error.code).toBe('VALIDATION_ERROR');
+    expect(
+      shortCode.body.error.details.some((detail: { path: string }) => detail.path === 'otp'),
+    ).toBe(true);
+
+    const extraField = await session.post('/api/v1/auth/register/verify', {
+      email: 'person@example.com',
+      otp: '123456',
+      role: 'admin',
+    });
+    expect(extraField.status).toBe(422);
+    expect(extraField.body.error.code).toBe('VALIDATION_ERROR');
   });
 
   it('validates registration input and rejects unexpected fields', async () => {

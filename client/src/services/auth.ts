@@ -6,6 +6,18 @@ export interface LoginInput {
   password: string;
 }
 
+export interface RegistrationStartResponse {
+  verificationRequired: true;
+  email: string;
+  expiresAt: string;
+  resendAvailableAt: string;
+}
+
+export interface VerifyRegistrationInput {
+  email: string;
+  otp: string;
+}
+
 export interface RegisterInput {
   name: string;
   email: string;
@@ -36,8 +48,15 @@ export const authApi = {
     });
     return response.user;
   },
-  async register(input: RegisterInput): Promise<User> {
-    const response = await apiRequest<AuthResponse>('/auth/register', {
+  async register(input: RegisterInput): Promise<RegistrationStartResponse> {
+    return apiRequest<RegistrationStartResponse>('/auth/register', {
+      method: 'POST',
+      body: input,
+      skipRefresh: true,
+    });
+  },
+  async verifyRegistration(input: VerifyRegistrationInput): Promise<User> {
+    const response = await apiRequest<AuthResponse>('/auth/register/verify', {
       method: 'POST',
       body: input,
       skipRefresh: true,

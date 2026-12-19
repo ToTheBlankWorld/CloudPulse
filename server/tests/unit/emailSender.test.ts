@@ -7,7 +7,9 @@ import {
 } from '../../src/modules/alerts/agentmail.transport.js';
 import {
   agentMailSkipReason,
+  agentMailTransactionalSkipReason,
   createEmailSender,
+  createOtpEmailSender,
   type EmailMessage,
 } from '../../src/modules/alerts/email.sender.js';
 
@@ -70,6 +72,43 @@ describe('agentMailSkipReason', () => {
     expect(agentMailSkipReason({ ...baseAgentMail, alertsEnabled: false })).toContain(
       'ALERT_EMAIL_ENABLED=false',
     );
+  });
+});
+
+describe('transactional OTP sender boundary', () => {
+  it('requires AgentMail credentials even when alert emails are disabled', async () => {
+    expect(agentMailTransactionalSkipReason({ ...baseAgentMail, alertsEnabled: false })).toBeNull();
+    expect(agentMailTransactionalSkipReason({ ...baseAgentMail, apiKey: ' ' })).toContain(
+      'AGENTMAIL_API_KEY is missing',
+    );
+    expect(agentMailTransactionalSkipReason({ ...baseAgentMail, inboxId: ' ' })).toContain(
+      'AGENTMAIL_INBOX_ID is not configured',
+    );
+
+    const fetchMock = createFetchMock(() =>
+      jsonResponse(200, { message_id: 'msg_otp', thread_id: 'thr_otp' }),
+    );
+    const sender = createOtpEmailSender(
+      { ...baseAgentMail, alertsEnabled: false },
+      { fetchImpl: fetchMock as unknown as typeof fetch, sleep: vi.fn(async () => undefined) },
+    );
+    expect(sender.configured).toBe(true);
+    expect(sender.provider).toBe('agentmail');
+
+    const result = await sender.send({
+      ...message,
+      subject: 'Your CloudPulse verification code',
+      idempotencyKey: 'cloudpulse-signup-otp-test',
+    });
+    expect(result).toMatchObject({ status: 'accepted', messageId: 'msg_otp', attempts: 1 });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('is honestly unconfigured without credentials even when alerts are enabled', () => {
+    const sender = createOtpEmailSender({ ...baseAgentMail, apiKey: '' });
+    expect(sender.configured).toBe(false);
+    expect(sender.provider).toBe('none');
+    expect(sender.skipReason).toContain('AGENTMAIL_API_KEY is missing');
   });
 });
 

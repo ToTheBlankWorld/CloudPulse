@@ -286,6 +286,20 @@ async function main() {
   await page.getByLabel('Password', { exact: true }).fill(DEMO_PASSWORD);
   await page.getByLabel('Confirm password').fill(DEMO_PASSWORD);
   await page.getByRole('button', { name: 'Create account', exact: true }).click();
+  await page.getByRole('heading', { name: 'Verify your email address' }).waitFor();
+  await shot(page, '13-register-otp-dark.png');
+  const otpResponse = await fetch(
+    `http://127.0.0.1:5099/__otp?to=${encodeURIComponent(DEMO_EMAIL)}`,
+  );
+  if (!otpResponse.ok) {
+    throw new Error(`Unable to read the captured demo signup OTP (HTTP ${otpResponse.status})`);
+  }
+  const { otp } = await otpResponse.json();
+  if (!/^\d{6}$/.test(String(otp))) {
+    throw new Error('Captured demo signup OTP is malformed');
+  }
+  await page.getByLabel('Verification code').fill(String(otp));
+  await page.getByRole('button', { name: 'Verify and create account' }).click();
   await page.getByRole('heading', { name: 'Overview' }).waitFor();
   log(`Registered demo account ${DEMO_EMAIL}`);
 

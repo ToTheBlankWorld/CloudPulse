@@ -1,0 +1,20 @@
+# Never upload local secrets or local project metadata to Vercel.
+.env
+.env.local
+.env.development
+.env.production
+.env.preview
+atlas-credentials.env
+*.pem
+*.key
+.vercel
+
+# Local build/test output (Vercel runs the configured build itself).
+node_modules
+server/node_modules
+client/node_modules
+server/dist
+client/dist
+playwright-report
+test-results
+blob-report

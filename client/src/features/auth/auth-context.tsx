@@ -7,7 +7,13 @@ import {
 } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, abortActiveRequests } from '@/services/api';
-import { authApi, type LoginInput, type RegisterInput } from '@/services/auth';
+import {
+  authApi,
+  type LoginInput,
+  type RegisterInput,
+  type RegistrationStartResponse,
+  type VerifyRegistrationInput,
+} from '@/services/auth';
 import type { User } from '@/types/api';
 
 const AUTH_QUERY_KEY = ['auth', 'me'] as const;
@@ -17,7 +23,8 @@ interface AuthContextValue {
   isLoading: boolean;
   isAuthenticated: boolean;
   login: (input: LoginInput) => Promise<User>;
-  register: (input: RegisterInput) => Promise<User>;
+  register: (input: RegisterInput) => Promise<RegistrationStartResponse>;
+  verifyRegistration: (input: VerifyRegistrationInput) => Promise<User>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -81,7 +88,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const registerMutation = useMutation({
     mutationFn: authApi.register,
+  });
+
+  const verifyRegistrationMutation = useMutation({
+    mutationFn: authApi.verifyRegistration,
     onSuccess: (user) => {
+      // The session is issued by the server only after OTP verification succeeds.
       applySession(user);
     },
   });
@@ -90,6 +102,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const register = useCallback(
     (input: RegisterInput) => registerMutation.mutateAsync(input),
     [registerMutation],
+  );
+  const verifyRegistration = useCallback(
+    (input: VerifyRegistrationInput) => verifyRegistrationMutation.mutateAsync(input),
+    [verifyRegistrationMutation],
   );
 
   const logout = useCallback(async () => {
@@ -117,10 +133,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       isAuthenticated: Boolean(meQuery.data),
       login,
       register,
+      verifyRegistration,
       logout,
       refreshUser,
     }),
-    [meQuery.data, meQuery.isPending, login, register, logout, refreshUser],
+    [meQuery.data, meQuery.isPending, login, register, verifyRegistration, logout, refreshUser],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

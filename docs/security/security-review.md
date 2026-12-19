@@ -1,6 +1,6 @@
 # CloudPulse — Security Review
 
-> Last updated: 2026-12-18 (Stage 14B Vercel-only serverless preparation; earlier updates: AgentMail integration, Stage 08). This review describes controls that exist in the code in this repository, maps them to tests that exercise them, and states residual risks honestly. It is a self-review, not a third-party penetration test.
+> Last updated: 2026-12-19 (email-OTP account registration; earlier updates: Stage 14B serverless preparation, AgentMail integration, Stage 08). This review describes controls that exist in the code in this repository, maps them to tests that exercise them, and states residual risks honestly. It is a self-review, not a third-party penetration test.
 
 ## 1. Scope and trust boundaries
 
@@ -36,6 +36,7 @@ Attacker models considered: unauthenticated internet user, authenticated user pr
 | Control | Implementation |
 | --- | --- |
 | Password storage | bcrypt (`PASSWORD_SALT_ROUNDS = 10`); password length 8–72 (bcrypt input limit) with letter + number requirements; zod strips unknown fields |
+| Signup email verification | `POST /auth/register` creates only a TTL-indexed pending challenge with a bcrypt password hash and an HMAC-SHA256 OTP hash (keyed with the server secret, bound to the normalized email); a 6-digit `crypto.randomInt` code is sent through AgentMail. The code expires after 10 minutes, allows 5 wrong guesses, is timing-safe compared, and is consumed atomically. A `User` document and session cookies are created only by `POST /auth/register/verify`. Resends are rate-limited to one per 60 seconds per address. |
 | Credential enumeration | Login returns the same `INVALID_CREDENTIALS` message and status for unknown email and wrong password, and runs bcrypt against a cost-matched dummy hash for unknown accounts to reduce timing differences. Registration does return `EMAIL_IN_USE` (409), which is a deliberate UX trade-off. |
 | Access token | JWT HS256 (`iss=cloudpulse-api`, `aud=cloudpulse-web`, `type=access`), 15 min default (`ACCESS_TOKEN_TTL_SECONDS` 60–86400), `cp_access` cookie: `HttpOnly`, `SameSite=Lax`, `Path=/`, `Secure` in production |
 | Refresh token | JWT HS256 with `jti`, 7 days default (`REFRESH_TOKEN_TTL_DAYS` 1–90), `cp_refresh` cookie: `HttpOnly`, `SameSite=Strict`, `Path=/api/v1/auth` |
@@ -46,7 +47,7 @@ Attacker models considered: unauthenticated internet user, authenticated user pr
 | Password change | Verifies current password, re-hashes, bumps `tokenVersion`, clears all sessions, issues a fresh pair |
 | Profile email change | Allowed on `PATCH /api/v1/users/me` with uniqueness check. **No re-authentication or email verification is required** (documented as a residual limitation). |
 
-Tests: `server/tests/integration/auth.test.ts` (11), `users.test.ts` (5).
+Tests: `server/tests/integration/auth.test.ts` (20 — includes signup OTP start/verify, expiry, cooldown, attempt cap, single-use/concurrent consumption and strict validation), `users.test.ts` (5).
 
 ## 3. CSRF, CORS, and browser hardening
 
@@ -63,7 +64,7 @@ Tests: `server/tests/integration/security.test.ts` (headers, CORS allow/deny/pre
 | Scope | Window | Default limit | Notes |
 | --- | --- | --- | --- |
 | `/api/v1` (all) | 15 min | 600 per IP (`API_RATE_LIMIT_MAX`) | Standard draft-8 headers, JSON `429 RATE_LIMITED` |
-| `/auth/login`, `/auth/register` | 15 min | 30 per IP (`AUTH_RATE_LIMIT_MAX`) | Stricter limiter layered on top of the API limiter |
+| `/auth/login`, `/auth/register`, `/auth/register/verify` | 15 min | 30 per IP (`AUTH_RATE_LIMIT_MAX`) | Stricter limiter layered on top of the API limiter; registration also enforces a per-email 60 s resend cooldown and 5-attempt OTP cap |
 | `POST /services/:id/check` | 1 min | 20 per IP | Manual probes hit third-party targets |
 | `POST /alerts/test` | 15 min | 5 per IP | Test emails leave through AgentMail |
 | `GET /api/health` | none | public, minimal payload (service/database state + schedule metadata only) | Used by deploy health checks |
@@ -152,7 +153,7 @@ Tests: `unit/emailSender.test.ts`, `integration/alerts.test.ts`, `integration/se
 
 ## 12. Residual risks and accepted limitations
 
-- **No email verification or password reset flow:** an attacker who controls a session could change the account email without re-entering the password. Out of scope for this assessment; recommended next step is step-up auth (or verification email) for email changes.
+- **Signup email verification exists; profile email changes are still unverified and there is no password reset flow:** `POST /auth/register` only starts a pending OTP challenge and the account is created only after `POST /auth/register/verify` succeeds, but an attacker who controls a session could still change the account email via `PATCH /users/me` without re-entering the password or verifying the new address. Recommended next step is step-up auth (or verification email) for email changes.
 - **Rate limit store is in-memory:** limits are per API process/function instance and reset on restart or cold start; in serverless they are not shared across concurrent isolates. A production deployment with traffic beyond Hobby scale should use a shared store (e.g. Redis) or an edge/WAF limiter.
 - **Public registration + `EMAIL_IN_USE`:** registration reveals whether an email exists. Accepted for assessment usability.
 - **Double-submit CSRF** relies on `SameSite` cookies plus Origin validation; it does not use a server-side synchronizer token. Adequate for this cookie model; a same-site subdomain XSS would defeat it.

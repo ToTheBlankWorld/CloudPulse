@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-label="CloudPulse — HTTP service monitoring, incident response and honest AgentMail alerts">
+  <defs>
+    <linearGradient id="cp-mark" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f766e"/>
+      <stop offset="1" stop-color="#0b5f58"/>
+    </linearGradient>
+    <linearGradient id="cp-glow" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#0d9488" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#0d9488" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="cp-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#1b2a36" stroke-opacity="0.55" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect x="2" y="2" width="1196" height="296" rx="28" fill="#080c10"/>
+  <rect x="2" y="2" width="1196" height="296" rx="28" fill="url(#cp-glow)"/>
+  <rect x="2" y="2" width="1196" height="296" rx="28" fill="url(#cp-grid)" opacity="0.35"/>
+  <rect x="3" y="3" width="1194" height="294" rx="27" fill="none" stroke="#1e2a35" stroke-width="2"/>
+
+  <!-- Logo mark -->
+  <rect x="64" y="88" width="112" height="112" rx="26" fill="url(#cp-mark)"/>
+  <rect x="65" y="89" width="110" height="110" rx="25" fill="none" stroke="#ffffff" stroke-opacity="0.16" stroke-width="2"/>
+  <path d="M83 147h19l11-31 19 60 12-35h20" fill="none" stroke="#f0fdfa" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Wordmark -->
+  <text x="210" y="144" fill="#f8fafc" font-family="'Segoe UI', Inter, system-ui, -apple-system, sans-serif" font-size="66" font-weight="700" letter-spacing="-2">CloudPulse</text>
+  <text x="212" y="184" fill="#94a3b8" font-family="'Segoe UI', Inter, system-ui, -apple-system, sans-serif" font-size="21" font-weight="500">HTTP monitoring · Incident response · Honest alerts</text>
+
+  <!-- Stack chips -->
+  <g font-family="'Segoe UI', Inter, system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">
+    <rect x="212" y="210" width="72" height="28" rx="14" fill="#0d1a20" stroke="#1e3a3a"/>
+    <text x="248" y="229" text-anchor="middle" fill="#5eead4">React</text>
+    <rect x="294" y="210" width="86" height="28" rx="14" fill="#0d1a20" stroke="#1e3a3a"/>
+    <text x="337" y="229" text-anchor="middle" fill="#5eead4">Express 5</text>
+    <rect x="390" y="210" width="90" height="28" rx="14" fill="#0d1a20" stroke="#1e3a3a"/>
+    <text x="435" y="229" text-anchor="middle" fill="#5eead4">MongoDB</text>
+    <rect x="490" y="210" width="96" height="28" rx="14" fill="#0d1a20" stroke="#1e3a3a"/>
+    <text x="538" y="229" text-anchor="middle" fill="#5eead4">AgentMail</text>
+    <rect x="596" y="210" width="70" height="28" rx="14" fill="#0d1a20" stroke="#1e3a3a"/>
+    <text x="631" y="229" text-anchor="middle" fill="#5eead4">Vercel</text>
+  </g>
+
+  <!-- Signal card -->
+  <rect x="836" y="68" width="300" height="164" rx="22" fill="#0b1219" stroke="#1e2a35" stroke-width="2"/>
+  <circle cx="868" cy="104" r="6" fill="#34d399"/>
+  <text x="884" y="109" fill="#d1fae5" font-family="'Segoe UI', Inter, system-ui, -apple-system, sans-serif" font-size="15" font-weight="600">Signal healthy</text>
+  <text x="1114" y="109" text-anchor="end" fill="#64748b" font-family="'Segoe UI', Inter, system-ui, -apple-system, sans-serif" font-size="12" font-weight="600">LIVE</text>
+
+  <path d="M864 160h34l14-42 24 78 16-50h30l12-18 10 32h42" fill="none" stroke="#2dd4bf" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="1046" cy="160" r="6" fill="#2dd4bf"/>
+
+  <text x="864" y="204" fill="#94a3b8" font-family="'Segoe UI', Inter, system-ui, -apple-system, sans-serif" font-size="14" font-weight="500">Check</text>
+  <text x="914" y="204" fill="#475569" font-family="'Segoe UI', Inter, system-ui, -apple-system, sans-serif" font-size="14">→</text>
+  <text x="938" y="204" fill="#94a3b8" font-family="'Segoe UI', Inter, system-ui, -apple-system, sans-serif" font-size="14" font-weight="500">Incident</text>
+  <text x="1008" y="204" fill="#475569" font-family="'Segoe UI', Inter, system-ui, -apple-system, sans-serif" font-size="14">→</text>
+  <text x="1032" y="204" fill="#94a3b8" font-family="'Segoe UI', Inter, system-ui, -apple-system, sans-serif" font-size="14" font-weight="500">Alert</text>
+</svg>

@@ -164,7 +164,7 @@ async function main() {
     process.env.COOKIE_SECURE = 'true';
     process.env.COOKIE_DOMAIN = '';
     process.env.TRUST_PROXY_HOPS = '1';
-    process.env.AUTH_RATE_LIMIT_MAX = '2';
+    process.env.AUTH_RATE_LIMIT_MAX = '3';
     process.env.API_RATE_LIMIT_MAX = '600';
     process.env.RATE_LIMIT_ENABLED = 'true';
     process.env.MONITOR_ENABLED = 'true';
@@ -197,6 +197,29 @@ async function main() {
     const connectionModule = await import(
       pathToFileURL(path.join(repoRoot, 'server/dist/database/connection.js')).href
     );
+    const emailSenderModule = await import(
+      pathToFileURL(path.join(repoRoot, 'server/dist/modules/alerts/email.sender.js')).href
+    );
+    let capturedSignupOtp = null;
+    emailSenderModule.setOtpEmailSender({
+      provider: 'agentmail',
+      configured: true,
+      skipReason: null,
+      async send(message) {
+        const match = /Verification code:\s*(\d{6})/.exec(message.text ?? '');
+        if (match?.[1]) capturedSignupOtp = match[1];
+        return {
+          status: 'accepted',
+          provider: 'agentmail',
+          detail: 'Accepted by the local harness OTP sink (not a real email delivery).',
+          errorCode: null,
+          messageId: 'msg_vercel_harness_otp',
+          threadId: null,
+          attempts: 1,
+        };
+      },
+    });
+
     const { AlertModel, PENDING_DELIVERY_DETAIL } = await import(
       pathToFileURL(path.join(repoRoot, 'server/dist/modules/alerts/alert.model.js')).href
     );
@@ -246,10 +269,27 @@ async function main() {
     check('CSRF bootstrap sets cp_csrf and security headers', csrfBootstrap.status === 200 && /SameSite=Lax/i.test(csrfSetCookie) && /Secure/i.test(csrfSetCookie) && /Path=\//.test(csrfSetCookie) && !/HttpOnly/i.test(csrfSetCookie) && csrfBootstrap.headers.get('x-powered-by') === null && csrfBootstrap.headers.get('x-content-type-options') === 'nosniff' && csrfBootstrap.headers.get('access-control-allow-origin') === ORIGIN, `${csrfBootstrap.status} csrfCookie=${Boolean(csrfSetCookie)}`);
 
     const email = `vercel-harness-${Date.now()}@example.test`;
-    const register = await api('POST', '/api/v1/auth/register', {
+    const registerStart = await api('POST', '/api/v1/auth/register', {
       body: { name: 'Vercel Harness', email, password: 'CloudPulse123' },
     });
-    check('registration through nested rewritten route returns 201', register.status === 201 && typeof register.json?.user?.id === 'string', `${register.status} ${register.text}`);
+    const otp = capturedSignupOtp;
+    check(
+      'registration start through nested rewritten route returns 202 without auth cookies',
+      registerStart.status === 202 &&
+        registerStart.json?.verificationRequired === true &&
+        registerStart.json?.email === email &&
+        /^\d{6}$/.test(otp ?? '') &&
+        !registerStart.setCookies.some((cookie) => /^cp_access=/.test(cookie) || /^cp_refresh=/.test(cookie)),
+      `${registerStart.status} otpCaptured=${/^\d{6}$/.test(otp ?? '')}`,
+    );
+    const register = await api('POST', '/api/v1/auth/register/verify', {
+      body: { email, otp },
+    });
+    check(
+      'registration verification through nested rewritten route returns 201',
+      register.status === 201 && typeof register.json?.user?.id === 'string',
+      `${register.status} ${register.text}`,
+    );
     const userId = register.json?.user?.id;
     const allSetCookies = [
       ...unauth.setCookies,
@@ -357,7 +397,7 @@ async function main() {
     const secondAlert = alertsAfterSecond.json?.items?.find((alert) => alert.subject === '[CloudPulse] Harness alert two');
     check('next outbox executionId drains the new queued alert without claiming delivery', outboxSecond.status === 200 && secondAlert?.status === 'skipped' && secondAlert?.deliveredAt === null && alertsAfterSecond.json?.items?.every((alert) => alert.status !== 'accepted' && alert.status !== 'delivered'), `status ${outboxSecond.status} alert=${JSON.stringify(secondAlert)}`);
 
-    // Auth rate limiter layered in the same Express app (register already consumed 1 of 2).
+    // Auth rate limiter layered in the same Express app (register start + verify consumed 2 of 3).
     const firstLogin = await api('POST', '/api/v1/auth/login', {
       body: { email, password: 'wrong-password-1' },
     });
