@@ -175,7 +175,7 @@ export default function AnalyticsPage() {
         </Card>
       ) : (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
               label="Availability"
               icon={Gauge}
@@ -258,7 +258,7 @@ export default function AnalyticsPage() {
                   />
                 </Card>
               ) : trendsQuery.isPending ? (
-                <div className="grid gap-4 lg:grid-cols-2" aria-hidden>
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2" aria-hidden>
                   <Skeleton className="h-[320px] w-full rounded-xl" />
                   <Skeleton className="h-[320px] w-full rounded-xl" />
                 </div>
@@ -271,7 +271,7 @@ export default function AnalyticsPage() {
                   />
                 </Card>
               ) : (
-                <div className="grid gap-4 lg:grid-cols-2">
+                <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                   <Card>
                     <CardHeader>
                       <CardTitle>Availability</CardTitle>

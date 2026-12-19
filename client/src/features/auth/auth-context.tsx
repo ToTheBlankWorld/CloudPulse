@@ -30,12 +30,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // Updates the session and drops every other cached query from a previous identity.
   // The mounted `useQuery` observer for `['auth', 'me']` must stay attached, so the
   // cache is pruned selectively instead of calling `queryClient.clear()`.
+  //
+  // Active queries (the page being left during sign-out) are reset in place rather
+  // than removed: removing a query that still has mounted observers makes those
+  // observers build a fresh entry and refetch after the auth cookies were cleared,
+  // producing a burst of unauthorized requests and console errors. Resetting keeps
+  // the same query identity and clears its data, so a transient re-render cannot
+  // trigger an unauthenticated fetch while the route guard unmounts the page.
   const applySession = useCallback(
     (user: User | null) => {
       void queryClient.cancelQueries();
-      queryClient.removeQueries({
-        predicate: (query) => query.queryKey[0] !== 'auth' || query.queryKey[1] !== 'me',
-      });
+      const cache = queryClient.getQueryCache();
+      for (const query of cache.findAll({
+        predicate: (candidate) =>
+          candidate.queryKey[0] !== 'auth' || candidate.queryKey[1] !== 'me',
+      })) {
+        if (query.getObserversCount() > 0) {
+          query.reset();
+        } else {
+          cache.remove(query);
+        }
+      }
       queryClient.setQueryData(AUTH_QUERY_KEY, user);
     },
     [queryClient],

@@ -286,7 +286,7 @@ export default function ServiceDetailPage() {
           <Skeleton className="h-7 w-64" />
           <Skeleton className="h-3 w-80" />
         </div>
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {Array.from({ length: 4 }).map((_, index) => (
             <Skeleton key={index} className="h-[118px] w-full rounded-xl" />
           ))}
@@ -411,7 +411,7 @@ export default function ServiceDetailPage() {
         )}
       </Card>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label={`Availability · ${range}`}
           icon={Gauge}
@@ -528,7 +528,7 @@ export default function ServiceDetailPage() {
         </CardContent>
       </Card>
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,320px)_minmax(0,1fr)]">
         {/* Configuration */}
         <Card className="h-fit">
           <CardHeader>

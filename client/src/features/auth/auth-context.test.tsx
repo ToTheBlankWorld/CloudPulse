@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import { AuthProvider, useAuth } from '@/features/auth/auth-context';
 import { ApiError } from '@/services/api';
 import type { User } from '@/types/api';
@@ -111,5 +111,52 @@ describe('AuthProvider', () => {
 
     await waitFor(() => expect(screen.getByTestId('session-state')).toHaveTextContent('signed-out'));
     expect(queryClient.getQueryData(['services', 'list'])).toBeUndefined();
+  });
+
+  it('resets active queries in place on logout without refetching unauthenticated data', async () => {
+    authApiMock.me.mockResolvedValueOnce(fakeUser);
+    authApiMock.logout.mockResolvedValueOnce(undefined);
+    const queryFn = vi.fn().mockResolvedValue({ items: ['active-service'] });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+
+    function ActiveQueryProbe() {
+      const { user, logout } = useAuth();
+      const query = useQuery({ queryKey: ['services', 'active'], queryFn, retry: false });
+      return (
+        <div>
+          <span data-testid="active-query">{query.data ? query.data.items.join(',') : 'empty'}</span>
+          <span data-testid="active-session">{user ? 'signed-in' : 'signed-out'}</span>
+          <button
+            type="button"
+            onClick={() => {
+              void logout().catch(() => undefined);
+            }}
+          >
+            Sign out active
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <ActiveQueryProbe />
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText('active-service')).toBeInTheDocument();
+    expect(queryFn).toHaveBeenCalledTimes(1);
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Sign out active' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('active-session')).toHaveTextContent('signed-out'),
+    );
+    expect(queryClient.getQueryData(['services', 'active'])).toBeUndefined();
+    expect(queryFn).toHaveBeenCalledTimes(1);
   });
 });

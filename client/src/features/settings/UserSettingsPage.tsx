@@ -312,7 +312,7 @@ export default function UserSettingsPage() {
       />
 
       <Card className="p-4 sm:p-5">
-        <dl className="grid gap-4 sm:grid-cols-3">
+        <dl className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div className="flex items-start gap-3">
             <span className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted/50 text-muted-foreground">
               <Mail className="size-3.5" aria-hidden />
@@ -351,7 +351,7 @@ export default function UserSettingsPage() {
         </dl>
       </Card>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         <ProfileCard />
         <PasswordCard />
       </div>

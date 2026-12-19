@@ -480,7 +480,7 @@ export default function IncidentsPage() {
                   )}
                 </div>
 
-                <dl className="grid gap-4 sm:grid-cols-2">
+                <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <DetailRow label="Started">
                     {formatDateTime(detailIncident.startedAt)}
                     <span className="block text-xs text-muted-foreground">

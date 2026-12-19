@@ -430,7 +430,7 @@ export default function AlertSettingsPage() {
         description="Choose which service events should reach your inbox and see the real delivery outcome of every alert."
       />
 
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,340px)]">
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,340px)]">
         <Card>
           <CardHeader>
             <CardTitle>Email notifications</CardTitle>

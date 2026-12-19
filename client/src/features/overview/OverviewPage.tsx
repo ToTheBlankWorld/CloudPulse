@@ -142,7 +142,7 @@ export default function OverviewPage() {
         </Card>
       ) : (
         <>
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <StatCard
               label="Availability"
               icon={Gauge}
@@ -206,7 +206,7 @@ export default function OverviewPage() {
             </Card>
           ) : (
             <>
-              <div className="grid gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
                 {/* Service health distribution */}
                 <Card>
                   <CardHeader className="flex-row items-start justify-between gap-3">
@@ -260,7 +260,7 @@ export default function OverviewPage() {
                             <li key={service.id} className="flex items-center justify-between gap-3 text-[13px]">
                               <Link
                                 to={`/services/${service.id}`}
-                                className="truncate font-medium text-foreground hover:text-primary hover:underline"
+                                className="min-w-0 truncate font-medium text-foreground hover:text-primary hover:underline"
                               >
                                 {service.name}
                               </Link>
@@ -343,7 +343,7 @@ export default function OverviewPage() {
                 </Card>
               </div>
 
-              <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
                 {/* Recent checks */}
                 <Card className="flex flex-col">
                   <CardHeader className="flex-row items-start justify-between gap-3">
