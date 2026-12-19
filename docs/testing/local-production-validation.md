@@ -1,6 +1,6 @@
-# Local Production-Like Validation (Stage 14A), Vercel Compatibility (Stage 14B), Vercel Preview Verification (Stage 14C) and Production Live Verification (Stage 14D)
+# Local Production-Like Validation (Stage 14A), Vercel Compatibility (Stage 14B), Vercel Preview Verification (Stage 14C), Production Live Verification (Stage 14D) and Email-OTP Production Verification (Stage 15)
 
-Date: 2026-12-18 (local runs; Stage 14C appended the same day); Stage 14D appended 2026-12-19
+Date: 2026-12-18 (local runs; Stage 14C appended the same day); Stage 14D and Stage 15 appended 2026-12-19
 Scope: The Stage 14A section below validates the full CloudPulse stack locally against an
 isolated MongoDB Atlas database and the real AgentMail API using the local
 `.env` configuration. **No Vercel CLI command, project creation, project
@@ -9,7 +9,7 @@ linking or deployment was executed during Stage 14A.** At the time of that run, 
 the same day with no project creation, linking or deployment. Stage 14C (appended at the
 end) subsequently created and linked the `cloudpulse` Vercel project with explicit user
 approval, configured Preview-only environment variables, deployed a Preview and verified
-DB-independent behavior; live DB-backed verification was **blocked** by Atlas TLS rejection at that time. Stage 14D (appended at the end, 2026-12-19) resolved that blocker, configured Production with explicit user approval, fixed two remaining client issues, and live-verified Production (103/103 API checks, 34/34 browser checks).
+DB-independent behavior; live DB-backed verification was **blocked** by Atlas TLS rejection at that time. Stage 14D (appended at the end, 2026-12-19) resolved that blocker, configured Production with explicit user approval, fixed two remaining client issues, and live-verified Production (103/103 API checks, 34/34 browser checks). Stage 15 (appended at the end, 2026-12-19) deployed email-OTP account registration to Production as `dpl_EZp9PUgfv4b5nxSXW3Mk3YKs6e3f` and live-verified health, the `202` registration start with no auth cookies, the OTP screen, and AgentMail inbox receipt.
 
 ## Environment and isolation
 
@@ -659,8 +659,38 @@ Run 2026-12-19T04:06:59Z-04:07:52Z across desktop 1366x900, tablet 820x1180 and 
 
 ## Email-OTP Registration Local Update (Stage 15, 2026-12-19)
 
-- **Scope:** account creation now uses a two-step AgentMail email-OTP flow (`POST /api/v1/auth/register` → 202 pending challenge, no user/session/cookies; `POST /api/v1/auth/register/verify` → 201 user + cookies). This update is local/uncommitted and was **not** deployed to Preview or Production; Production remains at commit `1030424`.
+- **Scope:** account creation now uses a two-step AgentMail email-OTP flow (`POST /api/v1/auth/register` → 202 pending challenge, no user/session/cookies; `POST /api/v1/auth/register/verify` → 201 user + cookies). This update was initially local-only during Stage 15 development, then committed as `a3fb83e` and deployed to Production as `dpl_EZp9PUgfv4b5nxSXW3Mk3YKs6e3f` (see the Production section below).
 - **Security controls verified by automated tests:** HMAC-SHA256 OTP hash bound to normalized email, timing-safe compare, 10-minute expiry, 60-second resend cooldown, 5-attempt cap, atomic single-use consumption under concurrency, 503 `EMAIL_UNAVAILABLE`/`EMAIL_DELIVERY_FAILED` without creating a user, transactional sender independent of `ALERT_EMAIL_ENABLED`, strict Zod validation, unchanged CSRF/Origin/auth rate-limit protections.
-- **Isolation:** no real AgentMail OTP email was sent in automated/E2E/verify-local runs. The isolated E2E stack swaps only the OTP sender via `scripts/e2e-api-entry.mjs` and exposes the captured code on loopback `/__otp`; `scripts/verify-vercel-local.mjs` uses an in-process capture sink. No production OTP bypass exists.
-- **Verification (real local runs):** `npm run typecheck` ✅; `npm run lint` ✅ 0 problems; `npm run test:server` ✅ 17 files / 224 tests; `npm run test:client` ✅ 16 files / 85 tests; `npm run build` ✅; `npm run test:e2e` ✅ 2/2 Chromium (OTP verification lands on Overview with no ErrorBoundary fallback or uncaught page errors); `npm run verify:vercel-local` ✅ 29/29; `npm audit --omit=dev` ✅ 0 vulnerabilities.
-- **Not yet verified:** genuine AgentMail OTP delivery on a deployed Preview/Production environment and the live browser flow against production; these require an explicit decision to commit and deploy, then a real inbox check.
+- **Isolation:** no real AgentMail OTP email is sent by automated/E2E/verify-local runs. The isolated E2E stack swaps only the OTP sender via `scripts/e2e-api-entry.mjs` and exposes the captured code on loopback `/__otp`; `scripts/verify-vercel-local.mjs` uses an in-process capture sink. No production OTP bypass exists.
+- **Verification (real local runs):** `npm run typecheck` ✅; `npm run lint` ✅ 0 problems; `npm run test:server` ✅ 17 files / 224 tests; `npm run test:client` ✅ 16 files / 85 tests; `npm run build` ✅; `npm run test:e2e` ✅ 2/2 Chromium (OTP verification lands on Overview with no ErrorBoundary fallback or uncaught page errors); `npm run verify:vercel-local` ✅ 29/29; `npm run screenshots` ✅ 13 PNGs including the OTP verification step; `npm audit --omit=dev` ✅ 0 vulnerabilities.
+
+## Stage 15 Production Deployment & Live Verification (2026-12-19, PASSED)
+
+**Status: ✅ PASSED.** With explicit user authorization, Stage 15 (commit `a3fb83e`) was deployed to Production and live-verified against `https://cloudpulse-gilt.vercel.app` directly without a protection bypass. Production account creation was intentionally not completed to avoid leaving a live test user; the pending signup expires via its 10-minute TTL.
+
+### Production deployment and environment
+
+| Item | Result |
+| --- | --- |
+| Deployment | `dpl_EZp9PUgfv4b5nxSXW3Mk3YKs6e3f`, READY, commit `a3fb83e` (`feat(auth): add AgentMail OTP signup flow; polish README`), created 2026-12-19T06:31:00Z (build ~40 s) |
+| URLs | `https://cloudpulse-faem6bagp-blankusers-projects.vercel.app`, aliased to `https://cloudpulse-gilt.vercel.app` and `https://cloudpulse-blankusers-projects.vercel.app` |
+| Functions built | `api/index` (2.32 MB), `api/monitor` (1.74 MB), `api/alert-outbox` (1.74 MB) |
+| Deployment Protection | Still enabled (`all_except_custom_domains`, project `protectionBypass` count 0); custom alias verified without bypass |
+| Git deployments | `vercel.json` retains `git.deploymentEnabled: false` |
+| Production env | 30 entries, 4 sensitive (`MONGODB_URI`, `JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`, `AGENTMAIL_API_KEY`), 0 `VITE_*`; `AGENTMAIL_API_KEY` refreshed from local `.env` via stdin (never printed), `AGENTMAIL_INBOX_ID=cloudpulse@agentmail.to`, `ALERT_EMAIL_ENABLED=true` |
+| Preview | Not redeployed in Stage 15; stable alias remains at `dpl_3uTN6wZw9LjKFHjokDrMA4iM9iqG` (commit `4670d12`) |
+
+### Production live verification
+
+- **Health:** `GET https://cloudpulse-gilt.vercel.app/api/health` → `200`, `status: "ok"`, `environment: "production"`, `database: "connected"`, schedule metadata present (`*/15 * * * *` monitoring, `*/30 * * * *` alert outbox, jitter 15); timestamp `2026-12-19T06:31:57.477Z`.
+- **Live browser `/register` → OTP step (Chromium):** page loaded the `Create your CloudPulse account` form; submitting `cloudpulse@agentmail.to` with a random password produced `POST /api/v1/auth/register` → `202` with `verificationRequired: true`, `email: "cloudpulse@agentmail.to"`, `expiresAt: "2026-12-19T06:43:28.540Z"`, `resendAvailableAt: "2026-12-19T06:34:28.540Z"`, and **no** `cp_access`/`cp_refresh` cookies (neither in `Set-Cookie` nor in browser storage state). The deployed SPA rendered the `Verify your email address` screen, the delivery note for `cloudpulse@agentmail.to`, the `Verification code` input, `Verify and create account`, and `Resend code in 60s`. Zero page errors, zero failed requests, zero auth cookies.
+- **AgentMail OTP delivery:** official API `GET https://api.agentmail.to/v0/inboxes/cloudpulse%40agentmail.to/messages?limit=10` returned `200`; the newest message was `"Your CloudPulse verification code"` from `AgentMail <cloudpulse@agentmail.to>` to `cloudpulse@agentmail.to` at `2026-12-19T06:33:29.159Z`, confirming the Production transactional OTP sender delivered to the inbox. The OTP value was not recorded in docs/logs.
+- **Not completed on Production:** entering the OTP to create the account. This was deliberate to avoid adding a live test user to `cloudpulse_production`; the pending challenge expires via the 10-minute TTL (`expiresAt` above). The verify step (`201` + session cookies) is covered by server integration tests, Playwright E2E against an isolated stack, and `verify:vercel-local` against the actual Vercel entry points.
+- **Local automated validation on `a3fb83e`:** `npm run typecheck` ✅; `npm run lint` ✅ 0 problems; `npm run test:server` ✅ 17 files / 224 tests; `npm run test:client` ✅ 16 files / 85 tests; `npm run build` ✅; `npm run test:e2e` ✅ 2/2; `npm run verify:vercel-local` ✅ 29/29; `npm run screenshots` ✅ 13 PNGs; `npm audit --omit=dev` ✅ 0 vulnerabilities.
+
+### Residual notes
+
+- Rotate the AgentMail API key that was supplied in chat as a credential-hygiene step.
+- Stage 14C/14D Production test users/services/checks/incidents/alerts remain in `cloudpulse_production` (cleanup pending); the Stage 15 pending signup expires automatically.
+- Actual Production `cloudpulse-alert-outbox` scheduled dispatch has not yet been observed in logs.
+- Preview remains on `4670d12` and predates Stage 15; it was not separately redeployed or re-verified.
