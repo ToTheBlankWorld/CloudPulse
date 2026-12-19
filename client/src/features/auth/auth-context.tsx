@@ -6,7 +6,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError } from '@/services/api';
+import { ApiError, abortActiveRequests } from '@/services/api';
 import { authApi, type LoginInput, type RegisterInput } from '@/services/auth';
 import type { User } from '@/types/api';
 
@@ -93,12 +93,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 
   const logout = useCallback(async () => {
+    // Cancel active queries and abort their network requests before the server
+    // bumps the token version: any request still in flight would otherwise come
+    // back 401 after cookies are cleared and surface as console errors.
+    await queryClient.cancelQueries();
+    abortActiveRequests();
     try {
       await authApi.logout();
     } finally {
       applySession(null);
     }
-  }, [applySession]);
+  }, [applySession, queryClient]);
 
   const refreshUser = useCallback(async () => {
     const user = await authApi.me();

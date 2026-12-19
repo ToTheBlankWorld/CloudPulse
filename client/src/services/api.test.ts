@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApiError,
+  abortActiveRequests,
   apiRequest,
   ensureCsrfToken,
   isApiError,
@@ -58,7 +59,7 @@ describe('apiRequest', () => {
         'X-CSRF-Token': token,
       },
       body: JSON.stringify({ hello: 'world' }),
-      signal: undefined,
+      signal: expect.any(AbortSignal),
     });
     expect(result.alert.id).toBe('a1');
   });
@@ -191,5 +192,30 @@ describe('apiRequest', () => {
     fetchMock.mockReset();
     fetchMock.mockResolvedValueOnce(fakeResponse(503, { error: { code: 'DOWN', message: 'Down' } }));
     await expect(ensureCsrfToken()).rejects.toThrow('Unable to initialize a secure session');
+  });
+
+  it('aborts in-flight requests when the active session is revoked and keeps later requests working', async () => {
+    let aborted = false;
+    fetchMock.mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          const signal = init.signal as AbortSignal;
+          expect(signal.aborted).toBe(false);
+          signal.addEventListener('abort', () => {
+            aborted = true;
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        }),
+    );
+
+    const pending = apiRequest('/services');
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    abortActiveRequests();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(aborted).toBe(true);
+
+    fetchMock.mockResolvedValueOnce(fakeResponse(200, { items: [] }));
+    await expect(apiRequest('/services')).resolves.toEqual({ items: [] });
   });
 });

@@ -159,4 +159,58 @@ describe('AuthProvider', () => {
     expect(queryClient.getQueryData(['services', 'active'])).toBeUndefined();
     expect(queryFn).toHaveBeenCalledTimes(1);
   });
+
+  it('cancels an in-flight active query before calling the logout endpoint', async () => {
+    authApiMock.me.mockResolvedValueOnce(fakeUser);
+    const queryFn = vi.fn().mockReturnValue(new Promise(() => undefined));
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    let fetchStatusAtLogout: string | undefined;
+    authApiMock.logout.mockImplementationOnce(async () => {
+      fetchStatusAtLogout = queryClient.getQueryState(['services', 'inflight'])?.fetchStatus;
+    });
+
+    function InFlightProbe() {
+      const { user, logout } = useAuth();
+      const query = useQuery({ queryKey: ['services', 'inflight'], queryFn, retry: false });
+      return (
+        <div>
+          <span data-testid="inflight-data">{query.data ? 'loaded' : 'empty'}</span>
+          <span data-testid="inflight-session">{user ? 'signed-in' : 'signed-out'}</span>
+          <button
+            type="button"
+            onClick={() => {
+              void logout().catch(() => undefined);
+            }}
+          >
+            Sign out inflight
+          </button>
+        </div>
+      );
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AuthProvider>
+          <InFlightProbe />
+        </AuthProvider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId('inflight-session')).toHaveTextContent('signed-in'),
+    );
+    await waitFor(() => expect(queryFn).toHaveBeenCalledTimes(1));
+    expect(queryClient.getQueryState(['services', 'inflight'])?.fetchStatus).toBe('fetching');
+
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Sign out inflight' }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId('inflight-session')).toHaveTextContent('signed-out'),
+    );
+    expect(fetchStatusAtLogout).toBe('idle');
+    expect(queryClient.getQueryData(['services', 'inflight'])).toBeUndefined();
+    expect(queryFn).toHaveBeenCalledTimes(1);
+  });
 });

@@ -89,6 +89,40 @@ export interface RequestOptions {
   skipRefresh?: boolean;
 }
 
+let activeRequests = new AbortController();
+
+/**
+ * Aborts every in-flight API request. Used before sign-out revokes the session
+ * server-side so pending queries cannot return a burst of 401s afterwards.
+ */
+export function abortActiveRequests(): void {
+  activeRequests.abort();
+  activeRequests = new AbortController();
+}
+
+function requestSignal(callerSignal?: AbortSignal): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  const session = activeRequests;
+  const onSessionAbort = () => controller.abort(session.signal.reason);
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (session.signal.aborted) controller.abort(session.signal.reason);
+  else session.signal.addEventListener('abort', onSessionAbort, { once: true });
+  if (callerSignal) {
+    if (callerSignal.aborted) controller.abort(callerSignal.reason);
+    else callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      session.signal.removeEventListener('abort', onSessionAbort);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    },
+  };
+}
+
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const method = options.method ?? 'GET';
   const headers: Record<string, string> = { Accept: 'application/json' };
@@ -96,47 +130,52 @@ export async function apiRequest<T>(path: string, options: RequestOptions = {}):
   if (hasBody) headers['Content-Type'] = 'application/json';
   if (method !== 'GET') headers['X-CSRF-Token'] = await ensureCsrfToken();
 
+  const request = requestSignal(options.signal);
   const send = (): Promise<Response> =>
     fetch(`${API_BASE}${path}`, {
       method,
       headers,
       credentials: 'include',
       body: hasBody ? JSON.stringify(options.body) : undefined,
-      signal: options.signal,
+      signal: request.signal,
     });
 
-  let response = await send();
+  try {
+    let response = await send();
 
-  if (response.status === 401 && !options.skipRefresh) {
-    const refreshed = await refreshSession();
-    if (refreshed) {
-      if (method !== 'GET') headers['X-CSRF-Token'] = await ensureCsrfToken();
-      response = await send();
+    if (response.status === 401 && !options.skipRefresh) {
+      const refreshed = await refreshSession();
+      if (refreshed) {
+        if (method !== 'GET') headers['X-CSRF-Token'] = await ensureCsrfToken();
+        response = await send();
+      }
     }
-  }
 
-  if (response.status === 204) return undefined as T;
+    if (response.status === 204) return undefined as T;
 
-  const text = await response.text();
-  let payload: unknown = null;
-  if (text) {
-    try {
-      payload = JSON.parse(text) as unknown;
-    } catch {
-      payload = null;
+    const text = await response.text();
+    let payload: unknown = null;
+    if (text) {
+      try {
+        payload = JSON.parse(text) as unknown;
+      } catch {
+        payload = null;
+      }
     }
-  }
 
-  if (!response.ok) {
-    const errorBody = (payload as { error?: { code?: string; message?: string; details?: unknown } } | null)
-      ?.error;
-    throw new ApiError(
-      response.status,
-      errorBody?.code ?? 'REQUEST_FAILED',
-      errorBody?.message ?? `Request failed with status ${response.status}`,
-      errorBody?.details,
-    );
-  }
+    if (!response.ok) {
+      const errorBody = (payload as { error?: { code?: string; message?: string; details?: unknown } } | null)
+        ?.error;
+      throw new ApiError(
+        response.status,
+        errorBody?.code ?? 'REQUEST_FAILED',
+        errorBody?.message ?? `Request failed with status ${response.status}`,
+        errorBody?.details,
+      );
+    }
 
-  return payload as T;
+    return payload as T;
+  } finally {
+    request.cleanup();
+  }
 }
